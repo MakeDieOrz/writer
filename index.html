@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Grbl_ESP32 Web Writer — 写字机 & 矢量绘图控制工作台</title>
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <!-- 顶部主控制栏 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-badge">G</span>
+        <div>
+          <h1 class="brand-title">Grbl_ESP32 Web Writer</h1>
+          <p class="brand-sub">纯 Web 写字排版 · 矢量预览 · Grbl_ESP32 控制端</p>
+        </div>
+      </div>
+
+      <div class="divider-v"></div>
+
+      <div class="conn-group">
+        <select id="transport-mode" class="select-sm" title="选择连接通道">
+          <option value="serial">USB 串口 (Web Serial)</option>
+          <option value="wifi">Wi-Fi (Grbl_ESP32)</option>
+          <option value="simulator">内置模拟器 (免硬件测试)</option>
+        </select>
+
+        <div id="serial-opts" class="inline-opts">
+          <select id="baud-rate" class="select-sm" title="串口波特率">
+            <option value="115200" selected>115200</option>
+            <option value="250000">250000</option>
+            <option value="57600">57600</option>
+            <option value="19200">19200</option>
+            <option value="9600">9600</option>
+          </select>
+        </div>
+
+        <div id="wifi-opts" class="inline-opts hidden">
+          <input id="wifi-host" type="text" class="input-sm mono" placeholder="192.168.1.100" title="ESP32 控制板 IP" />
+          <input id="wifi-ws-port" type="number" class="input-xs mono" value="81" title="WebSocket 端口" />
+        </div>
+
+        <button id="connect-btn" type="button" class="btn btn-primary">连接设备</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div id="machine-state-pill" class="state-pill state-disconnected">未连接</div>
+      <div id="coord-readout" class="coord-readout mono">X: 0.000  Y: 0.000  Z: 0.000</div>
+
+      <div class="divider-v"></div>
+
+      <button id="open-gcode-btn" type="button" class="btn btn-ghost" title="查看并导出当前页 G-code">G-code</button>
+      <button id="open-fw-btn" type="button" class="btn btn-ghost" title="读取并修改 $$ / $S 固件参数">固件参数</button>
+      <button id="open-esp-btn" type="button" class="btn btn-ghost" title="ESP32 Wi-Fi 配网与 SD 卡管理">Wi-Fi / SD</button>
+      <button id="theme-toggle-btn" type="button" class="btn btn-icon" title="切换深色/浅色主题">🌙</button>
+    </div>
+  </header>
+
+  <!-- 三栏工作台 -->
+  <main class="workbench">
+    <!-- 左栏：文本输入、字体、纸张模板、机器与抬笔参数 -->
+    <aside class="panel panel-left">
+      <div class="panel-tabs">
+        <button type="button" class="tab-btn active" data-left-tab="typeset">排版与纸张</button>
+        <button type="button" class="tab-btn" data-left-tab="machine">机器与抬笔</button>
+      </div>
+
+      <!-- Tab 1: 排版与纸张 -->
+      <div class="panel-body" data-left-panel="typeset">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">书写内容</span>
+            <div class="card-actions">
+              <label class="btn btn-xs btn-ghost file-btn" title="导入 SVG 矢量图进行绘制">
+                导入 SVG
+                <input id="import-svg-input" type="file" accept=".svg,image/svg+xml" hidden />
+              </label>
+              <label class="btn btn-xs btn-ghost file-btn" title="导入外部 .gcode / .nc 文件到画布预览并发送">
+                导入 G-code
+                <input id="import-gcode-input" type="file" accept=".gcode,.gco,.g,.nc,.ngc,.tap,.txt" hidden />
+              </label>
+            </div>
+          </div>
+
+          <textarea id="text-input" class="text-editor" rows="6" placeholder="输入需要书写的中文、英文或标点..."></textarea>
+          <div id="font-load-status" class="helper-text">汉字笔画按需自动加载并缓存到浏览器</div>
+          <div id="external-mode-banner" class="banner hidden">
+            <span id="external-mode-label">当前为外部导入预览模式</span>
+            <button id="exit-external-btn" type="button" class="btn btn-xs btn-ghost">返回文本排版</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">矢量单线字体</span>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>字体方案</span>
+              <select id="font-mode">
+                <option value="hanzi_medians">在线汉字中线 + Hershey (推荐)</option>
+                <option value="system_skeleton">离线系统字体骨架 (无需网络)</option>
+                <option value="custom_json">自定义单线 JSON 字体</option>
+              </select>
+            </label>
+            <label id="sys-font-field" class="field hidden">
+              <span>系统字体族</span>
+              <input id="sys-font-family" type="text" value='"KaiTi", "STKaiti", "Kaiti SC", serif' />
+            </label>
+            <div id="custom-font-field" class="field hidden">
+              <span>导入 JSON 字体</span>
+              <label class="btn btn-sm btn-ghost file-btn">
+                选择单线 JSON 文件
+                <input id="import-font-input" type="file" accept=".json,application/json" hidden />
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">纸张与模板</span>
+            <label class="checkbox-inline">
+              <input id="show-guides" type="checkbox" checked />
+              <span>参考线</span>
+            </label>
+          </div>
+
+          <div class="form-grid two-col">
+            <label class="field">
+              <span>模板类型</span>
+              <select id="template-type">
+                <option value="note">横线笔记纸</option>
+                <option value="composition">作文方格纸</option>
+                <option value="blank">空白自由排版</option>
+                <option value="svg">SVG 矢量绘图</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>纸张尺寸</span>
+              <select id="paper-preset">
+                <option value="A4">A4 (210×297)</option>
+                <option value="A5">A5 (148×210)</option>
+                <option value="B5">B5 (176×250)</option>
+                <option value="A3">A3 (297×420)</option>
+                <option value="CUSTOM">自定义 (mm)</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="custom-paper-row" class="form-grid two-col hidden">
+            <label class="field">
+              <span>纸宽 (mm)</span>
+              <input id="paper-custom-w" type="number" min="30" max="1200" step="1" value="210" />
+            </label>
+            <label class="field">
+              <span>纸高 (mm)</span>
+              <input id="paper-custom-h" type="number" min="30" max="1200" step="1" value="297" />
+            </label>
+          </div>
+
+          <div class="form-row-checks">
+            <label class="checkbox-inline">
+              <input id="paper-landscape" type="checkbox" />
+              <span>横向纸张</span>
+            </label>
+            <label class="checkbox-inline">
+              <input id="first-line-indent" type="checkbox" checked />
+              <span>段首缩进两格</span>
+            </label>
+          </div>
+
+          <!-- 常规排版参数 -->
+          <div id="flow-layout-fields" class="form-grid two-col">
+            <label class="field">
+              <span>字号 (mm)</span>
+              <input id="font-size-mm" type="number" min="2.5" max="60" step="0.2" value="6.2" />
+            </label>
+            <label class="field">
+              <span>行高 (mm)</span>
+              <input id="line-height-mm" type="number" min="4" max="80" step="0.5" value="9" />
+            </label>
+            <label class="field">
+              <span>字间距 (mm)</span>
+              <input id="char-spacing-mm" type="number" min="-2" max="20" step="0.1" value="0.6" />
+            </label>
+            <label class="field">
+              <span>对齐方式</span>
+              <select id="text-align">
+                <option value="left">左对齐</option>
+                <option value="center">居中对齐</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>上边距 (mm)</span>
+              <input id="margin-top" type="number" min="0" max="150" step="1" value="25" />
+            </label>
+            <label class="field">
+              <span>下边距 (mm)</span>
+              <input id="margin-bottom" type="number" min="0" max="150" step="1" value="20" />
+            </label>
+            <label class="field">
+              <span>左边距 (mm)</span>
+              <input id="margin-left" type="number" min="0" max="150" step="1" value="18" />
+            </label>
+            <label class="field">
+              <span>右边距 (mm)</span>
+              <input id="margin-right" type="number" min="0" max="150" step="1" value="18" />
+            </label>
+          </div>
+
+          <!-- 作文格专属参数 -->
+          <div id="comp-layout-fields" class="form-grid two-col hidden">
+            <label class="field">
+              <span>行数</span>
+              <input id="comp-rows" type="number" min="1" max="80" step="1" value="20" />
+            </label>
+            <label class="field">
+              <span>列数</span>
+              <input id="comp-cols" type="number" min="1" max="80" step="1" value="20" />
+            </label>
+            <label class="field">
+              <span>格宽 (mm)</span>
+              <input id="comp-cell-w" type="number" min="3" max="40" step="0.2" value="8" />
+            </label>
+            <label class="field">
+              <span>格高 (mm)</span>
+              <input id="comp-cell-h" type="number" min="3" max="40" step="0.2" value="8" />
+            </label>
+            <label class="field">
+              <span>行间隙 (mm)</span>
+              <input id="comp-row-gap" type="number" min="0" max="20" step="0.1" value="2.9" />
+            </label>
+            <label class="field">
+              <span>列间隙 (mm)</span>
+              <input id="comp-col-gap" type="number" min="0" max="20" step="0.1" value="0" />
+            </label>
+          </div>
+
+          <!-- SVG 排版参数 -->
+          <div id="svg-layout-fields" class="form-grid two-col hidden">
+            <label class="field">
+              <span>X 偏移 (mm)</span>
+              <input id="svg-offset-x" type="number" step="1" value="20" />
+            </label>
+            <label class="field">
+              <span>Y 偏移 (mm)</span>
+              <input id="svg-offset-y" type="number" step="1" value="25" />
+            </label>
+            <label class="field">
+              <span>缩放比例</span>
+              <input id="svg-scale" type="number" min="0.05" max="10" step="0.05" value="1" />
+            </label>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">手写自然度微扰</span>
+            <button id="reroll-seed-btn" type="button" class="btn btn-xs btn-ghost">重随机</button>
+          </div>
+          <div class="form-grid two-col">
+            <label class="field">
+              <span>字号抖动 (<span id="val-size-jitter">4%</span>)</span>
+              <input id="size-jitter" type="range" min="0" max="0.2" step="0.01" value="0.04" />
+            </label>
+            <label class="field">
+              <span>倾角抖动 (<span id="val-angle-jitter">1.8°</span>)</span>
+              <input id="angle-jitter" type="range" min="0" max="10" step="0.2" value="1.8" />
+            </label>
+            <label class="field">
+              <span>基线起伏 (<span id="val-baseline-jitter">0.25mm</span>)</span>
+              <input id="baseline-jitter" type="range" min="0" max="2" step="0.05" value="0.25" />
+            </label>
+            <label class="field">
+              <span>笔迹微颤 (<span id="val-stroke-noise">0.05mm</span>)</span>
+              <input id="stroke-noise" type="range" min="0" max="0.3" step="0.01" value="0.05" />
+            </label>
+          </div>
+        </section>
+      </div>
+
+      <!-- Tab 2: 机器与抬笔配置 -->
+      <div class="panel-body hidden" data-left-panel="machine">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">机器预设</span>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>快速预设模板</span>
+              <select id="device-preset">
+                <option value="grbl_esp32_stepper">通用 Grbl_ESP32（步进 Z 轴）</option>
+                <option value="grbl_esp32_servo">通用 Grbl_ESP32（舵机 / 电磁铁 M3）</option>
+                <option value="chixie_esp32_compat">炽写 ESP32 兼容预设</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>串口流控发送模式</span>
+              <select id="send-mode">
+                <option value="buffered">128B 缓冲流控 (速度快，推荐)</option>
+                <option value="sequential_ack">逐条等待 ok (稳妥)</option>
+              </select>
+            </label>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">抬笔 / 落笔机构</span>
+          </div>
+          <div class="form-grid two-col">
+            <label class="field full-span">
+              <span>机构类型</span>
+              <select id="pen-type">
+                <option value="stepper">步进电机 Z 轴 (G1 G90 Z...)</option>
+                <option value="servo">舵机 / 电磁铁 / 激光 (M3 S...)</option>
+                <option value="custom">自定义抬落笔 G-code</option>
+              </select>
+            </label>
+            <label class="field">
+              <span id="lbl-pen-up">抬笔值 (Z)</span>
+              <input id="pen-up-val" type="number" step="0.1" value="0" />
+            </label>
+            <label class="field">
+              <span id="lbl-pen-down">落笔值 (Z)</span>
+              <input id="pen-down-val" type="number" step="0.1" value="-2" />
+            </label>
+            <label class="field">
+              <span>抬落笔速度 (mm/min)</span>
+              <input id="pen-speed" type="number" min="100" max="20000" step="100" value="7000" />
+            </label>
+            <label class="field">
+              <span>落/抬笔停顿 (秒 G4 P)</span>
+              <input id="pause-time" type="number" min="0" max="3" step="0.02" value="0" />
+            </label>
+          </div>
+          <div id="custom-pen-fields" class="form-grid hidden">
+            <label class="field">
+              <span>自定义抬笔指令</span>
+              <textarea id="custom-pen-up" rows="2" class="mono"></textarea>
+            </label>
+            <label class="field">
+              <span>自定义落笔指令</span>
+              <textarea id="custom-pen-down" rows="2" class="mono"></textarea>
+            </label>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">运动速度与坐标系映射</span>
+          </div>
+          <div class="form-grid two-col">
+            <label class="field">
+              <span>书写速度 (mm/min)</span>
+              <input id="write-speed" type="number" min="200" max="30000" step="100" value="8000" />
+            </label>
+            <label class="field">
+              <span>空驶速度 (mm/min)</span>
+              <input id="travel-speed" type="number" min="200" max="30000" step="100" value="10000" />
+            </label>
+            <label class="field full-span">
+              <span>纸面方向映射</span>
+              <select id="direction-preset">
+                <option value="vertical_down_neg">竖向（默认：X+向右，Y-向下）</option>
+                <option value="vertical_all_pos">竖向（象限正：X+向右，Y+向下）</option>
+                <option value="vertical_flipped">竖向翻转（X-向右，Y+向下）</option>
+                <option value="horizontal">横向（Y-向右，X-向下）</option>
+                <option value="horizontal_pos">横向翻转（Y+向右，X+向下）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>原点位置</span>
+              <select id="origin-corner">
+                <option value="top-left">纸张左上角</option>
+                <option value="bottom-left">纸张左下角</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>写完归位位置</span>
+              <select id="write-done-pos">
+                <option value="origin">回到原点 (0,0)</option>
+                <option value="origin_left_20">原点左移 20mm</option>
+                <option value="none">停在结束点</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>X 整体偏移 (mm)</span>
+              <input id="offset-x" type="number" step="0.5" value="0" />
+            </label>
+            <label class="field">
+              <span>Y 整体偏移 (mm)</span>
+              <input id="offset-y" type="number" step="0.5" value="0" />
+            </label>
+          </div>
+          <div class="form-row-checks">
+            <label class="checkbox-inline">
+              <input id="flip-180" type="checkbox" />
+              <span>纸面旋转 180°</span>
+            </label>
+            <label class="checkbox-inline">
+              <input id="auto-set-origin" type="checkbox" />
+              <span>开始自动设原点 (G92)</span>
+            </label>
+          </div>
+        </section>
+      </div>
+    </aside>
+
+    <!-- 中栏：多页切换 + 高分屏画布 + 路径回放 -->
+    <section class="canvas-stage">
+      <div class="stage-toolbar">
+        <div id="page-tabs" class="page-tabs">
+          <button type="button" class="page-tab active">第 1 页</button>
+        </div>
+
+        <div class="stage-tools">
+          <label class="checkbox-inline">
+            <input id="toggle-travel" type="checkbox" checked />
+            <span>显示空驶路径</span>
+          </label>
+          <button id="zoom-out-btn" type="button" class="btn btn-xs btn-ghost" title="缩小 (-)">－</button>
+          <button id="zoom-fit-btn" type="button" class="btn btn-xs btn-ghost" title="适应画布 (0)">适应</button>
+          <button id="zoom-in-btn" type="button" class="btn btn-xs btn-ghost" title="放大 (+)">＋</button>
+        </div>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="preview-canvas"></canvas>
+      </div>
+
+      <div class="playback-bar">
+        <div class="playback-left">
+          <button id="play-preview-btn" type="button" class="btn btn-sm btn-ghost">▶ 回放</button>
+          <button id="stop-preview-btn" type="button" class="btn btn-sm btn-ghost">■ 重置</button>
+          <input id="playback-slider" type="range" min="0" max="1" step="0.002" value="1" class="playback-slider" />
+          <label class="speed-pill">
+            <span>倍速</span>
+            <select id="playback-speed" class="select-xs">
+              <option value="2">2x</option>
+              <option value="4" selected>4x</option>
+              <option value="8">8x</option>
+              <option value="16">16x</option>
+            </select>
+          </label>
+        </div>
+        <div id="page-stats" class="page-stats mono">0 字 · 0 笔 · 0 mm</div>
+      </div>
+    </section>
+
+    <!-- 右栏：任务执行、方向点动、实时控制台 -->
+    <aside class="panel panel-right">
+      <div class="panel-body">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">书写执行</span>
+            <span id="job-progress-text" class="mono helper-text">就绪</span>
+          </div>
+
+          <div class="progress-track">
+            <div id="job-progress-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+
+          <div class="exec-actions">
+            <button id="start-write-btn" type="button" class="btn btn-primary">▶ 开始书写当前页</button>
+            <button id="pause-write-btn" type="button" class="btn btn-warning" disabled>⏸ 暂停</button>
+            <button id="stop-write-btn" type="button" class="btn btn-danger" disabled>⏹ 急停复位</button>
+          </div>
+
+          <div class="exec-sub-actions">
+            <button id="patrol-btn" type="button" class="btn btn-sm btn-ghost" title="抬笔绕当前页内容边界走一圈检查纸张位置">📐 物理巡边</button>
+            <button id="pen-toggle-btn" type="button" class="btn btn-sm btn-ghost">✒️ 落笔测试</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">手动点动与归位</span>
+            <select id="jog-step" class="select-xs">
+              <option value="0.1">0.1 mm</option>
+              <option value="1">1 mm</option>
+              <option value="5">5 mm</option>
+              <option value="10" selected>10 mm</option>
+              <option value="20">20 mm</option>
+              <option value="50">50 mm</option>
+            </select>
+          </div>
+
+          <div class="jog-grid">
+            <button type="button" class="btn btn-ghost jog-btn" data-jog="home" title="回到工作原点 (G90 G0 X0 Y0)">回(0,0)</button>
+            <button type="button" class="btn btn-ghost jog-btn" data-jog="up">▲ Y+</button>
+            <button type="button" class="btn btn-ghost jog-btn" data-jog="zup">Z 抬</button>
+
+            <button type="button" class="btn btn-ghost jog-btn" data-jog="left">◀ X-</button>
+            <button type="button" class="btn btn-primary jog-btn" data-jog="setorigin" title="G92 X0 Y0">设原点</button>
+            <button type="button" class="btn btn-ghost jog-btn" data-jog="right">X+ ▶</button>
+
+            <button type="button" class="btn btn-ghost jog-btn" data-jog="unlock" title="解除 Alarm ($X)">$X 解锁</button>
+            <button type="button" class="btn btn-ghost jog-btn" data-jog="down">▼ Y-</button>
+            <button type="button" class="btn btn-ghost jog-btn" data-jog="zdown">Z 落</button>
+          </div>
+
+          <div class="exec-sub-actions">
+            <button id="home-all-btn" type="button" class="btn btn-xs btn-ghost">$H 全轴归零</button>
+            <button id="home-z-btn" type="button" class="btn btn-xs btn-ghost">$HZ 抬笔归零</button>
+          </div>
+        </section>
+
+        <section class="card console-card">
+          <div class="card-head">
+            <span class="card-title">Grbl 控制台</span>
+            <button id="clear-log-btn" type="button" class="btn btn-xs btn-ghost">清空</button>
+          </div>
+
+          <div id="console-log" class="console-log mono" aria-live="polite"></div>
+
+          <form id="console-form" class="console-input-row">
+            <input id="console-cmd-input" type="text" class="input-sm mono" placeholder="输入指令如 $$、$X、G0 X10 Y0..." autocomplete="off" />
+            <button type="submit" class="btn btn-sm btn-primary">发送</button>
+          </form>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Toast 容器 -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- 弹窗 1: 固件参数 $$ / $S -->
+  <dialog id="fw-dialog" class="modal">
+    <div class="modal-head">
+      <h2>Grbl_ESP32 固件参数 ($$ / $S)</h2>
+      <button id="fw-close-btn" type="button" class="btn btn-icon">✕</button>
+    </div>
+    <div class="modal-toolbar">
+      <input id="fw-search" type="search" class="input-sm" placeholder="搜索参数名或说明（如 $100、StepsPerMm、PWM）..." />
+      <span id="fw-status" class="helper-text"></span>
+    </div>
+    <div class="modal-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th style="width: 28%">参数键</th>
+            <th style="width: 24%">当前值</th>
+            <th>参数说明</th>
+          </tr>
+        </thead>
+        <tbody id="fw-table-body">
+          <tr><td colspan="3" class="muted-cell">点击下方“读取参数”</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="modal-foot">
+      <button id="fw-reset-btn" type="button" class="btn btn-danger">恢复默认 ($RST=*)</button>
+      <div class="spacer"></div>
+      <button id="fw-read-btn" type="button" class="btn btn-ghost">刷新读取</button>
+      <button id="fw-save-btn" type="button" class="btn btn-primary">保存修改</button>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 2: ESP32 Wi-Fi 配网 & SD 卡管理 -->
+  <dialog id="esp-dialog" class="modal">
+    <div class="modal-head">
+      <h2>ESP32 无线配网 & SD 卡脱机管理</h2>
+      <button id="esp-close-btn" type="button" class="btn btn-icon">✕</button>
+    </div>
+    <div class="panel-tabs modal-tabs">
+      <button type="button" class="tab-btn active" data-esp-tab="wifi">Wi-Fi / 蓝牙配网</button>
+      <button type="button" class="tab-btn" data-esp-tab="sd">SD 卡文件管理</button>
+    </div>
+
+    <div class="modal-body" data-esp-panel="wifi">
+      <div class="form-grid">
+        <div class="inline-row">
+          <select id="esp-ap-list" class="select-sm" style="flex:1">
+            <option value="">点击右侧扫描周边 Wi-Fi ([ESP410])</option>
+          </select>
+          <button id="esp-scan-wifi-btn" type="button" class="btn btn-sm btn-ghost">扫描 Wi-Fi</button>
+        </div>
+        <div class="form-grid two-col">
+          <label class="field">
+            <span>Wi-Fi 名称 (SSID)</span>
+            <input id="esp-sta-ssid" type="text" placeholder="输入热点 SSID" />
+          </label>
+          <label class="field">
+            <span>Wi-Fi 密码</span>
+            <input id="esp-sta-pwd" type="password" placeholder="输入热点密码" />
+          </label>
+        </div>
+        <div class="inline-row">
+          <button id="esp-apply-sta-btn" type="button" class="btn btn-sm btn-primary">配置为 STA Wi-Fi 模式</button>
+          <button id="esp-query-ip-btn" type="button" class="btn btn-sm btn-ghost">查询板卡 IP ([ESP111])</button>
+        </div>
+
+        <hr class="sep" />
+
+        <div class="inline-row">
+          <input id="esp-bt-name" type="text" class="input-sm" value="Grbl_ESP32_Writer" placeholder="蓝牙广播名称" style="flex:1" />
+          <button id="esp-apply-bt-btn" type="button" class="btn btn-sm btn-ghost">切换蓝牙模式 ([ESP140])</button>
+        </div>
+        <div id="esp-ip-result" class="helper-text mono"></div>
+      </div>
+    </div>
+
+    <div class="modal-body hidden" data-esp-panel="sd">
+      <div class="inline-row">
+        <button id="sd-check-btn" type="button" class="btn btn-sm btn-ghost">检测 SD 卡 ([ESP200])</button>
+        <button id="sd-refresh-btn" type="button" class="btn btn-sm btn-ghost">刷新目录</button>
+        <button id="sd-upload-page-btn" type="button" class="btn btn-sm btn-primary">上传当前页到 SD 卡</button>
+      </div>
+      <div id="sd-status" class="helper-text mono" style="margin: 8px 0">仅 Wi-Fi 连接模式下支持 HTTP /upload 文件管理</div>
+      <ul id="sd-file-list" class="sd-list"></ul>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 3: G-code 检视与导出 -->
+  <dialog id="gcode-dialog" class="modal modal-wide">
+    <div class="modal-head">
+      <h2>G-code 预览与导出</h2>
+      <button id="gcode-close-btn" type="button" class="btn btn-icon">✕</button>
+    </div>
+    <div class="modal-toolbar">
+      <span id="gcode-meta" class="mono helper-text"></span>
+    </div>
+    <div class="modal-scroll">
+      <pre id="gcode-preview-text" class="gcode-pre mono"></pre>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button id="gcode-copy-btn" type="button" class="btn btn-ghost">复制全部</button>
+      <button id="gcode-download-btn" type="button" class="btn btn-primary">下载 .gcode</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

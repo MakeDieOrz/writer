@@ -1,0 +1,7 @@
+*.exe
+*.dmg
+_site/
+.DS_Store
+Thumbs.db
+.vscode/
+*.log
