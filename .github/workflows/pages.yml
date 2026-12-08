@@ -1,4 +1,4 @@
-name: Deploy Grbl_ESP32 Web Writer to GitHub Pages
+name: Deploy MakeDie Write to GitHub Pages
 
 on:
   push:
@@ -24,8 +24,8 @@ jobs:
       - name: Stage static web assets
         run: |
           mkdir -p _site
-          cp index.html README.md _site/
-          cp -R css js _site/
+          cp index.html README.md manifest.webmanifest sw.js _site/
+          cp -R css js icons _site/
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

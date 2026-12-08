@@ -57,7 +57,10 @@ export class FontStudioDialog {
   switchTab(tabName) {
     this._activeTab = tabName;
     this.dialog.querySelectorAll('[data-fs-tab]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.fsTab === tabName);
+      const active = btn.dataset.fsTab === tabName;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.tabIndex = active ? 0 : -1;
     });
     this.dialog.querySelectorAll('[data-fs-panel]').forEach((panel) => {
       panel.classList.toggle('hidden', panel.dataset.fsPanel !== tabName);

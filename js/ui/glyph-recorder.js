@@ -243,7 +243,12 @@ export class GlyphRecorderDialog {
         this._activeGroup = btn.dataset.recGroup;
         this.dialog
           .querySelectorAll('[data-rec-group]')
-          .forEach((b) => b.classList.toggle('active', b === btn));
+          .forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-selected', active ? 'true' : 'false');
+            b.tabIndex = active ? 0 : -1;
+          });
         this._renderChips();
       });
     });
@@ -371,7 +376,10 @@ export class GlyphRecorderDialog {
   switchMode(mode) {
     this._mode = mode;
     this.dialog.querySelectorAll('[data-rec-mode]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.recMode === mode);
+      const active = btn.dataset.recMode === mode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.tabIndex = active ? 0 : -1;
     });
     this.dialog.querySelectorAll('[data-rec-panel]').forEach((p) => {
       p.classList.toggle('hidden', p.dataset.recPanel !== mode);

@@ -2,7 +2,7 @@ import { buildPageGuides, numberToChineseRmb, resolvePaperDimensions } from './t
 import { deformNormalizedStrokes } from '../fonts/deform.js';
 
 /**
- * 标点避头尾规则（与 ChiXie Constant.py 一致）。
+ * 中文排版标点避头尾规则（行首禁则与行尾禁则）。
  */
 const LEADING_PUNCTUATION = new Set('([{·‘“〈《「『【〔〖（．［｛￡￥"');
 const POST_PUNCTUATION = new Set('!),.:;?]}¨·ˇˉ―‖’”…∶、。〃々〉》」』】〕〗！＂＇），．：；？］｀｜｝～￠');

@@ -1,5 +1,6 @@
 import { WebSerialTransport } from './transport/webserial.js';
 import { WifiEsp32Transport } from './transport/wifi.js';
+import { BluetoothTransport } from './transport/bluetooth.js';
 import { SimulatorTransport } from './transport/simulator.js';
 import { GrblController } from './grbl/controller.js';
 import {
@@ -70,6 +71,7 @@ applyI18nToDom();
 const controller = new GrblController();
 const serialTransport = new WebSerialTransport();
 const wifiTransport = new WifiEsp32Transport();
+const btTransport = new BluetoothTransport();
 const simTransport = new SimulatorTransport();
 const fontLibrary = new FontLibrary();
 const fontEngine = new FontEngine(fontLibrary);
@@ -99,12 +101,22 @@ let lastCommittedSnapshot = JSON.stringify({
 
 const $ = (id) => document.getElementById(id);
 
+function announceLive(message, { urgent = false } = {}) {
+  const el = $(urgent ? 'sr-alert' : 'sr-announcer');
+  if (!el || !message) return;
+  el.textContent = '';
+  requestAnimationFrame(() => {
+    el.textContent = String(message);
+  });
+}
+
 function showToast(message, type = 'info') {
   const container = $('toast-container');
   const el = document.createElement('div');
   el.className = `toast toast-${type}`;
   el.textContent = message;
   container.appendChild(el);
+  announceLive(message, { urgent: type === 'error' });
   setTimeout(() => el.remove(), 3400);
 }
 
@@ -165,12 +177,53 @@ function findSelectedBox() {
 }
 
 function switchRightTab(tabName) {
-  document.querySelectorAll('[data-right-tab]').forEach((b) =>
-    b.classList.toggle('active', b.dataset.rightTab === tabName)
-  );
+  document.querySelectorAll('[data-right-tab]').forEach((b) => {
+    const active = b.dataset.rightTab === tabName;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+    b.tabIndex = active ? 0 : -1;
+  });
   document.querySelectorAll('[data-right-panel]').forEach((p) =>
     p.classList.toggle('hidden', p.dataset.rightPanel !== tabName)
   );
+}
+
+function bindAriaTabsKeyboard() {
+  document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+    if (tablist.dataset.ariaTabBound === '1') return;
+    tablist.dataset.ariaTabBound = '1';
+    tablist.addEventListener('keydown', (e) => {
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      if (tabs.length < 2) return;
+      const idx = tabs.indexOf(document.activeElement);
+      if (idx === -1) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabs.length - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        tabs[nextIdx].focus();
+        tabs[nextIdx].click();
+      }
+    });
+  });
+}
+
+function syncAgentDomState() {
+  if (!document?.body) return;
+  const ds = document.body.dataset;
+  ds.connected = controller.isConnected ? '1' : '0';
+  ds.machineState = String(controller.status?.state || 'Disconnected');
+  ds.transport = String(controller.transport?.id || state.device.transportMode || 'serial');
+  ds.locale = getLocale();
+  ds.themeMode = state.theme || 'auto';
+  ds.pageCount = String(pages.length || 1);
+  ds.activePage = String(activePageIndex);
+  ds.boxCount = String((state.elements || []).length);
+  ds.selectedBox = selectedBoxId || '';
+  ds.jobRunning = controller.isJobRunning ? '1' : '0';
 }
 
 // ---- Canvas Preview 实例 ----
@@ -189,6 +242,7 @@ const preview = new CanvasPreview($('preview-canvas'), {
     }
     syncRightInspector();
     updateFloatBarPosition();
+    syncAgentDomState();
   },
   onBoxTransform: (boxId, patch, commit) => {
     const box = state.elements.find((b) => b.id === boxId);
@@ -974,19 +1028,46 @@ function syncThemeButton() {
   btn.setAttribute('aria-label', title);
 }
 
-function syncLangButton() {
-  const btn = $('lang-toggle-btn');
-  if (!btn) return;
-  btn.textContent = getLocale() === 'en' ? '中' : 'EN';
+function syncLangControl() {
+  const sel = $('lang-select');
+  if (sel) sel.value = getLocale();
   const serialOpt = $('transport-mode')?.querySelector('option[value="serial"]');
-  if (serialOpt && !platform.hasWebSerial) {
-    serialOpt.textContent = t('transport.serialUnsupported');
+  if (serialOpt) {
+    serialOpt.textContent = platform.hasWebSerial
+      ? t('transport.serial')
+      : t('transport.serialUnsupported');
   }
+  const btOpt = $('transport-mode')?.querySelector('option[value="bluetooth"]');
+  if (btOpt) {
+    btOpt.textContent = platform.hasWebBluetooth
+      ? t('transport.bluetooth')
+      : t('transport.bluetoothUnsupported');
+  }
+  const connectBtn = $('connect-btn');
+  if (connectBtn) {
+    connectBtn.textContent = t(controller.isConnected ? 'btn.disconnect' : 'btn.connect');
+  }
+  const pill = $('machine-state-pill');
+  if (pill) {
+    const stName = controller.status?.state || 'Disconnected';
+    const stateKeyMap = {
+      Disconnected: 'state.disconnected',
+      Idle: 'state.idle',
+      Run: 'state.run',
+      Jog: 'state.jog',
+      Hold: 'state.hold',
+      Alarm: 'state.alarm',
+    };
+    const key = stateKeyMap[stName];
+    if (key) pill.textContent = t(key);
+  }
+  syncAgentDomState();
 }
 
 function setLeftDrawerOpen(open) {
   document.body.dataset.leftDrawer = open ? 'open' : 'closed';
   $('mobile-drawer-backdrop')?.classList.toggle('hidden', !open);
+  $('mobile-left-btn')?.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
 function setMobileView(view) {
@@ -994,7 +1075,10 @@ function setMobileView(view) {
   document.body.dataset.mobileView = safeView;
   setLeftDrawerOpen(false);
   document.querySelectorAll('#mobile-dock [data-mobile-view]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.mobileView === safeView);
+    const active = b.dataset.mobileView === safeView;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   });
   if (safeView === 'inspector') {
     switchRightTab('inspector');
@@ -1015,11 +1099,13 @@ function syncControlsFromState() {
   const bg = state.background;
 
   syncThemeButton();
-  syncLangButton();
+  syncLangControl();
   $('transport-mode').value = d.transportMode || (platform.hasWebSerial ? 'serial' : 'wifi');
   $('baud-rate').value = String(d.baudRate || 115200);
   $('wifi-host').value = d.wifiHost || '192.168.1.100';
+  if ($('wifi-http-port')) $('wifi-http-port').value = String(d.wifiHttpPort || 80);
   $('wifi-ws-port').value = String(d.wifiWsPort || 81);
+  if ($('bt-profile')) $('bt-profile').value = d.bluetoothProfile || 'auto';
   updateTransportOptionVisibility();
 
   $('paper-preset').value = l.paperPreset || 'A4';
@@ -1127,6 +1213,7 @@ function updateTransportOptionVisibility() {
   const mode = $('transport-mode').value;
   $('serial-opts').classList.toggle('hidden', mode !== 'serial');
   $('wifi-opts').classList.toggle('hidden', mode !== 'wifi');
+  $('bt-opts')?.classList.toggle('hidden', mode !== 'bluetooth');
 }
 
 function updatePenFieldVisibility() {
@@ -1342,6 +1429,14 @@ function showActivePage({ resetPlayback = false } = {}) {
 
   const st = currentGcodeResult.stats;
   $('page-stats').textContent = `${page.charCount} 字 · ${page.strokes.length} 笔 · 书写 ${st.drawDistanceMm}mm · ${st.lineCount} 行`;
+  const canvasEl = $('preview-canvas');
+  if (canvasEl) {
+    canvasEl.setAttribute(
+      'aria-label',
+      `${t('a11y.canvasAria')} (${activePageIndex + 1}/${pages.length}, ${page.charCount} chars, ${page.strokes.length} strokes)`
+    );
+  }
+  syncAgentDomState();
 }
 
 // ---- 事件绑定：左侧组件盘、模板预设与弹窗 ----
@@ -2120,10 +2215,15 @@ const bindDeviceInput = (id, key, parser = (v) => v, onAfter) => {
   });
 };
 
-bindDeviceInput('transport-mode', 'transportMode', String, updateTransportOptionVisibility);
+bindDeviceInput('transport-mode', 'transportMode', String, () => {
+  updateTransportOptionVisibility();
+  syncAgentDomState();
+});
 bindDeviceInput('baud-rate', 'baudRate', Number);
 bindDeviceInput('wifi-host', 'wifiHost', String);
+if ($('wifi-http-port')) bindDeviceInput('wifi-http-port', 'wifiHttpPort', Number);
 bindDeviceInput('wifi-ws-port', 'wifiWsPort', Number);
+if ($('bt-profile')) bindDeviceInput('bt-profile', 'bluetoothProfile', String);
 bindDeviceInput('send-mode', 'sendMode', String, (v) => {
   controller.sendMode = v;
 });
@@ -2334,9 +2434,8 @@ $('theme-toggle-btn').addEventListener('click', () => {
   recorderDialog.refreshTheme();
 });
 
-$('lang-toggle-btn').addEventListener('click', () => {
-  const next = getLocale() === 'en' ? 'zh-CN' : 'en';
-  setLocale(next);
+$('lang-select')?.addEventListener('change', (e) => {
+  setLocale(e.target.value);
   syncControlsFromState();
   syncRightInspector();
   refreshAllFontSelects();
@@ -2494,29 +2593,46 @@ $('batch-apply-btn').addEventListener('click', () => {
 });
 
 // ---- 设备连接与 Grbl 事件 ----
+async function connectActiveTransport(overrideMode = null, overrideOpts = {}) {
+  const mode = overrideMode || state.device.transportMode || 'serial';
+  if (mode === 'serial') {
+    await controller.connect(serialTransport, {
+      baudRate: overrideOpts.baudRate || state.device.baudRate || 115200,
+    });
+    showToast('USB 串口连接成功', 'success');
+  } else if (mode === 'wifi') {
+    const host = overrideOpts.host ?? state.device.wifiHost;
+    const httpPort = overrideOpts.httpPort ?? state.device.wifiHttpPort ?? 80;
+    const wsPort = overrideOpts.wsPort ?? state.device.wifiWsPort ?? 81;
+    await controller.connect(wifiTransport, { host, httpPort, wsPort });
+    const diag = wifiTransport.getDiagnostics();
+    showToast(`Wi-Fi ${diag.host} 已连接 (${diag.channelMode})`, 'success');
+  } else if (mode === 'bluetooth') {
+    const profile = overrideOpts.profile ?? state.device.bluetoothProfile ?? 'auto';
+    const mtu = overrideOpts.mtu ?? state.device.bluetoothMtu ?? 20;
+    await controller.connect(btTransport, {
+      profile,
+      mtu,
+      serviceUuid: overrideOpts.serviceUuid || '',
+      txUuid: overrideOpts.txUuid || '',
+      rxUuid: overrideOpts.rxUuid || '',
+    });
+    showToast(`蓝牙 BLE ${btTransport.device?.name || ''} 连接成功`, 'success');
+  } else {
+    await controller.connect(simTransport);
+    showToast('已连接虚拟 Grbl_ESP32 模拟器', 'success');
+  }
+}
+
 $('connect-btn').addEventListener('click', async () => {
   if (controller.isConnected) {
     await controller.disconnect();
     return;
   }
 
-  const mode = state.device.transportMode || 'serial';
   $('connect-btn').disabled = true;
   try {
-    if (mode === 'serial') {
-      await controller.connect(serialTransport, { baudRate: state.device.baudRate || 115200 });
-      showToast('USB 串口连接成功', 'success');
-    } else if (mode === 'wifi') {
-      await controller.connect(wifiTransport, {
-        host: state.device.wifiHost,
-        httpPort: state.device.wifiHttpPort || 80,
-        wsPort: state.device.wifiWsPort || 81,
-      });
-      showToast(`Wi-Fi 控制板 ${state.device.wifiHost} 连接成功`, 'success');
-    } else {
-      await controller.connect(simTransport);
-      showToast('已连接虚拟 Grbl_ESP32 模拟器', 'success');
-    }
+    await connectActiveTransport();
   } catch (err) {
     showToast(err.message, 'error');
     appendLog('err', err.message);
@@ -2527,9 +2643,10 @@ $('connect-btn').addEventListener('click', async () => {
 
 controller.addEventListener('connection', (ev) => {
   const { connected, info } = ev.detail;
-  $('connect-btn').textContent = connected ? '断开连接' : '连接设备';
+  $('connect-btn').textContent = t(connected ? 'btn.disconnect' : 'btn.connect');
   $('connect-btn').classList.toggle('btn-danger', connected);
   $('connect-btn').classList.toggle('btn-primary', !connected);
+  syncAgentDomState();
   if (info) appendLog('sys', info);
 });
 
@@ -2541,12 +2658,12 @@ controller.addEventListener('status', (ev) => {
   const st = ev.detail;
   const pill = $('machine-state-pill');
   const labelMap = {
-    Disconnected: '未连接',
-    Idle: '空闲 Idle',
-    Run: '运行中 Run',
-    Jog: '点动 Jog',
-    Hold: '已暂停 Hold',
-    Alarm: '报警 Alarm',
+    Disconnected: t('state.disconnected'),
+    Idle: t('state.idle'),
+    Run: t('state.run'),
+    Jog: t('state.jog'),
+    Hold: t('state.hold'),
+    Alarm: t('state.alarm'),
   };
   pill.textContent = labelMap[st.state] || st.state;
   pill.className = 'state-pill';
@@ -2559,6 +2676,7 @@ controller.addEventListener('status', (ev) => {
   const w = st.wpos || { x: 0, y: 0, z: 0 };
   $('coord-readout').textContent = `X: ${w.x.toFixed(3)}  Y: ${w.y.toFixed(3)}  Z: ${w.z.toFixed(3)}`;
   preview.setMachineHeadFromStatus(st, state.device);
+  syncAgentDomState();
 });
 
 controller.addEventListener('jobstate', (ev) => {
@@ -2567,20 +2685,26 @@ controller.addEventListener('jobstate', (ev) => {
   $('start-batch-write-btn').disabled = running || pages.length <= 1;
   $('pause-write-btn').disabled = !running;
   $('stop-write-btn').disabled = !running;
-  $('pause-write-btn').textContent = paused ? '▶ 继续' : '⏸ 暂停';
+  $('pause-write-btn').textContent = paused ? '▶ 继续' : t('exec.pause');
 
+  const progressWrap = $('job-progress-wrap');
   if (typeof sent === 'number' && typeof total === 'number' && total > 0) {
     const pct = Math.round((sent / total) * 100);
     $('job-progress-bar').style.width = `${pct}%`;
+    progressWrap?.setAttribute('aria-valuenow', String(pct));
     $('job-progress-text').textContent = paused ? `已暂停 (${pct}%)` : `${sent}/${total} (${pct}%)`;
   } else if (!running) {
-    $('job-progress-text').textContent = '就绪';
+    progressWrap?.setAttribute('aria-valuenow', '0');
+    $('job-progress-text').textContent = t('status.ready');
   }
+  syncAgentDomState();
 });
 
 controller.addEventListener('jobdone', () => {
   $('job-progress-bar').style.width = '100%';
+  $('job-progress-wrap')?.setAttribute('aria-valuenow', '100');
   $('job-progress-text').textContent = '书写完成 100%';
+  syncAgentDomState();
   if (!batchWriteActive) {
     showToast('当前页面书写任务已完成！', 'success');
   }
@@ -2707,6 +2831,7 @@ $('pause-write-btn').addEventListener('click', async () => {
 $('stop-write-btn').addEventListener('click', async () => {
   await controller.softReset({ unlockAfter: true });
   $('job-progress-bar').style.width = '0%';
+  $('job-progress-wrap')?.setAttribute('aria-valuenow', '0');
   $('job-progress-text').textContent = '已急停复位';
   showToast('已发送急停软复位并尝试解锁', 'warning');
 });
@@ -2840,10 +2965,366 @@ $('console-form').addEventListener('submit', async (e) => {
   }
 });
 
+// ---- PWA 安装支持 & Service Worker 注册 ----
+let deferredInstallPrompt = null;
+const pwaInstallBtn = $('pwa-install-btn');
+const isStandaloneMode =
+  typeof window !== 'undefined' &&
+  (window.matchMedia?.('(display-mode: standalone)').matches || window.navigator?.standalone === true);
+
+if (pwaInstallBtn && !isStandaloneMode && (platform.os === 'ios' || platform.os === 'ipados')) {
+  pwaInstallBtn.classList.remove('hidden');
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  pwaInstallBtn?.classList.remove('hidden');
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  pwaInstallBtn?.classList.add('hidden');
+  showToast(t('pwa.installed'), 'success');
+});
+
+pwaInstallBtn?.addEventListener('click', async () => {
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    const res = await deferredInstallPrompt.userChoice.catch(() => null);
+    if (res?.outcome === 'accepted') {
+      deferredInstallPrompt = null;
+      pwaInstallBtn.classList.add('hidden');
+    }
+    return;
+  }
+  showToast(t('pwa.iosHint'), 'info');
+});
+
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && /^https?:$/i.test(window.location.protocol)) {
+  navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+}
+
+// ---- 面向 AI Agent 与自动化测试的结构化 API (window.MakeDieWrite & WebMCP) ----
+const MakeDieWriteApi = {
+  version: '20261208r11',
+
+  getState() {
+    const page = pages[activePageIndex];
+    return {
+      locale: getLocale(),
+      themeMode: state.theme || 'auto',
+      effectiveTheme: resolveEffectiveTheme(state.theme || 'auto'),
+      platform: {
+        os: platform.os,
+        hasWebSerial: platform.hasWebSerial,
+        hasWebBluetooth: platform.hasWebBluetooth,
+      },
+      connected: controller.isConnected,
+      transportMode: state.device.transportMode,
+      activeTransportId: controller.transport?.id || null,
+      machineStatus: { ...controller.status },
+      jobRunning: controller.isJobRunning,
+      paper: {
+        preset: state.layout.paperPreset,
+        landscape: Boolean(state.layout.landscape),
+        widthMm: page?.widthMm || state.layout.customWidthMm,
+        heightMm: page?.heightMm || state.layout.customHeightMm,
+      },
+      pageCount: pages.length,
+      activePageIndex,
+      boxCount: (state.elements || []).length,
+      selectedBoxId,
+      stats: { ...(currentGcodeResult.stats || {}) },
+    };
+  },
+
+  setLocale(locale) {
+    const next = setLocale(locale);
+    syncControlsFromState();
+    syncRightInspector();
+    refreshAllFontSelects();
+    return next;
+  },
+
+  setTheme(mode) {
+    const applied = applyThemeMode(mode, { persist: true });
+    state.theme = applied.mode;
+    syncThemeButton();
+    saveAppState(state);
+    preview.render();
+    recorderDialog.refreshTheme();
+    syncAgentDomState();
+    return applied;
+  },
+
+  listBoxes() {
+    return (state.elements || []).map((b) => ({
+      id: b.id,
+      kind: b.kind,
+      subkind: b.subkind || null,
+      name: b.name || '',
+      text: b.text || '',
+      fontId: b.fontId || 'auto',
+      xMm: b.xMm,
+      yMm: b.yMm,
+      widthMm: b.widthMm,
+      heightMm: b.heightMm,
+      fontSizeMm: b.fontSizeMm,
+      locked: Boolean(b.locked),
+      visible: b.visible !== false,
+      ...(Array.isArray(b.signerKeys) ? { signerKeys: [...b.signerKeys] } : {}),
+    }));
+  },
+
+  selectBox(id) {
+    if (!id) {
+      selectedBoxId = null;
+    } else if ((state.elements || []).some((b) => b.id === id)) {
+      selectedBoxId = id;
+    } else {
+      return null;
+    }
+    preview.setSelectedBoxId(selectedBoxId);
+    syncRightInspector();
+    updateFloatBarPosition();
+    syncAgentDomState();
+    return findSelectedBox();
+  },
+
+  async addBox(kind = 'text', opts = {}) {
+    const el = addComponentAt(kind, opts.xMm ?? null, opts.yMm ?? null, opts);
+    if (opts && typeof opts === 'object') {
+      const allowed = [
+        'name',
+        'text',
+        'fontId',
+        'fontSizeMm',
+        'charSpacingMm',
+        'lineHeightMm',
+        'align',
+        'widthMm',
+        'heightMm',
+        'wrap',
+        'visible',
+        'locked',
+        'signerKeys',
+      ];
+      for (const k of allowed) {
+        if (opts[k] !== undefined) el[k] = opts[k];
+      }
+      syncRightInspector();
+      await rebuildDocument();
+    }
+    return structuredClone(el);
+  },
+
+  async updateBox(id, patch = {}) {
+    const box = (state.elements || []).find((b) => b.id === id);
+    if (!box) throw new Error(`未找到组件: ${id}`);
+    Object.assign(box, patch);
+    commitSnapshot();
+    syncRightInspector();
+    await rebuildDocument();
+    return structuredClone(box);
+  },
+
+  async deleteBox(id) {
+    if (!id) throw new Error('必须提供组件 id');
+    deleteBox(id);
+    return { deleted: id, boxCount: (state.elements || []).length };
+  },
+
+  async applyPreset(name) {
+    const map = {
+      fullpage: 'preset-fullpage-btn',
+      receipt: 'quick-receipt-btn',
+      multisign: 'quick-multisign-btn',
+      composition: 'preset-comp-btn',
+      clear: 'preset-clear-btn',
+    };
+    const btnId = map[name];
+    if (!btnId || !$(btnId)) throw new Error(`未知页面预设: ${name}`);
+    $(btnId).click();
+    return { preset: name, boxCount: (state.elements || []).length };
+  },
+
+  listFonts() {
+    return fontLibrary.getAllFonts().map((f) => ({
+      id: f.id,
+      name: f.name,
+      kind: f.kind,
+      tag: f.tag || '',
+    }));
+  },
+
+  async setDefaultFont(fontId) {
+    state.layout.defaultFontId = fontId;
+    refreshAllFontSelects();
+    await rebuildDocument();
+    return fontId;
+  },
+
+  listSigners() {
+    return (state.signerBindings || []).map((b) => ({
+      ...b,
+      hasRecordedSignature: fontEngine.hasSignature(b.key),
+    }));
+  },
+
+  async upsertSigner(entry) {
+    if (!entry?.key) throw new Error('缺少签字人 key');
+    const cleanKey = String(entry.key).trim();
+    const existing = state.signerBindings.find((b) => String(b.key || '').trim() === cleanKey);
+    if (existing) {
+      Object.assign(existing, entry, { key: cleanKey });
+    } else {
+      state.signerBindings.push({
+        id: `kv_${Date.now().toString(36)}`,
+        key: cleanKey,
+        fontId: entry.fontId || state.layout.defaultFontId || 'web:hongleixingshu',
+        useSignature: Boolean(entry.useSignature),
+        skewDeg: entry.skewDeg ?? 0,
+        sizeScale: entry.sizeScale ?? 1.0,
+        tpsStrength: entry.tpsStrength ?? 0.35,
+        offsetXMm: entry.offsetXMm ?? 0,
+        offsetYMm: entry.offsetYMm ?? 0,
+      });
+    }
+    refreshAllFontSelects();
+    syncRightInspector();
+    await rebuildDocument();
+    return this.listSigners().find((b) => b.key === cleanKey);
+  },
+
+  getGcode(pageIdx = activePageIndex) {
+    const idx = Math.max(0, Math.min(pages.length - 1, Number(pageIdx ?? activePageIndex)));
+    if (idx === activePageIndex && currentGcodeResult?.text) {
+      return { ...currentGcodeResult, pageIndex: idx, pageCount: pages.length };
+    }
+    const p = pages[idx];
+    return p ? { ...generatePageGcode(p, state.device), pageIndex: idx, pageCount: pages.length } : null;
+  },
+
+  async connect(mode = state.device.transportMode, opts = {}) {
+    if (mode) {
+      state.device.transportMode = mode;
+      $('transport-mode').value = mode;
+      updateTransportOptionVisibility();
+      saveAppState(state);
+    }
+    await connectActiveTransport(mode, opts);
+    return this.getState();
+  },
+
+  async disconnect() {
+    await controller.disconnect();
+    return this.getState();
+  },
+
+  async sendCommand(cmd) {
+    return controller.sendCommand(cmd);
+  },
+
+  async startWrite() {
+    const lines = currentGcodeResult.lines || [];
+    if (!controller.isConnected) throw new Error('设备未连接');
+    if (lines.length === 0) throw new Error('当前页无 G-code');
+    await controller.runJob(lines);
+    return { status: 'done', lineCount: lines.length };
+  },
+
+  async stopWrite() {
+    await controller.softReset({ unlockAfter: true });
+    return this.getState();
+  },
+
+  async patrol() {
+    const page = pages[activePageIndex];
+    if (!controller.isConnected) throw new Error('设备未连接');
+    if (!page || page.strokes.length === 0) throw new Error('当前页无边界可巡边');
+    const lines = generatePatrolGcode(page.bounds, page.widthMm, page.heightMm, state.device);
+    await controller.runJob(lines);
+    return { patrolled: true, lineCount: lines.length };
+  },
+
+  exportTemplate() {
+    return JSON.parse(exportReceiptTemplateJson(state));
+  },
+
+  async importTemplate(tplObjOrJson) {
+    const jsonStr = typeof tplObjOrJson === 'string' ? tplObjOrJson : JSON.stringify(tplObjOrJson);
+    const parsed = parseReceiptTemplateJson(jsonStr);
+    if (parsed.layout) Object.assign(state.layout, parsed.layout);
+    if (Array.isArray(parsed.elements)) state.elements = parsed.elements;
+    selectedBoxId = state.elements[0]?.id || null;
+    syncControlsFromState();
+    await rebuildDocument({ resetPlayback: true });
+    return this.listBoxes();
+  },
+
+  describeTools() {
+    return [
+      { name: 'getState', description: 'Get MakeDie Write UI, device connection, and canvas summary state' },
+      { name: 'setLocale', description: 'Switch interface language (zh-CN | en | ja)' },
+      { name: 'setTheme', description: 'Set theme mode (auto | light | dark)' },
+      { name: 'listBoxes', description: 'List all layout elements on the sheet with geometry and text' },
+      { name: 'addBox', description: 'Add a text, signature, multisign, rmb, or date box onto the sheet' },
+      { name: 'updateBox', description: 'Update box geometry, text, fontId, or signerKeys' },
+      { name: 'deleteBox', description: 'Delete a box by id' },
+      { name: 'getGcode', description: 'Get generated G-code lines and statistics for a page' },
+      { name: 'connect', description: 'Connect hardware or built-in simulator (serial | wifi | bluetooth | simulator)' },
+      { name: 'disconnect', description: 'Disconnect current plotter transport' },
+      { name: 'sendCommand', description: 'Send raw Grbl command and return response lines' },
+      { name: 'patrol', description: 'Run pen-up bounding box perimeter patrol on current page' },
+      { name: 'startWrite', description: 'Stream current page G-code to connected plotter' },
+      { name: 'stopWrite', description: 'Send soft-reset E-stop (0x18) + $X unlock' },
+    ];
+  },
+};
+
+window.MakeDieWrite = MakeDieWriteApi;
+
+if (typeof navigator !== 'undefined' && navigator.modelContext?.registerTool) {
+  try {
+    navigator.modelContext.registerTool({
+      name: 'makedie_get_state',
+      description: 'Read MakeDie Write workspace state, page count, boxes, and plotter connection status.',
+      inputSchema: { type: 'object', properties: {} },
+      execute: async () => MakeDieWriteApi.getState(),
+    });
+    navigator.modelContext.registerTool({
+      name: 'makedie_add_box',
+      description: 'Add a text, signature, multisign, or rmb box to the MakeDie Write canvas.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['text', 'signature', 'multisign', 'rmb', 'date'] },
+          text: { type: 'string' },
+          xMm: { type: 'number' },
+          yMm: { type: 'number' },
+          fontSizeMm: { type: 'number' },
+        },
+        required: ['kind'],
+      },
+      execute: async (args) => MakeDieWriteApi.addBox(args?.kind || 'text', args || {}),
+    });
+    navigator.modelContext.registerTool({
+      name: 'makedie_get_gcode',
+      description: 'Get generated Grbl_ESP32 G-code and stroke metrics for the active or target page.',
+      inputSchema: { type: 'object', properties: { pageIndex: { type: 'number' } } },
+      execute: async (args) => MakeDieWriteApi.getGcode(args?.pageIndex),
+    });
+  } catch {
+    // WebMCP optional experimental browser API
+  }
+}
+
 // ---- 初始化启动 ----
+bindAriaTabsKeyboard();
 syncControlsFromState();
 loadBackgroundImage().then((url) => {
   if (url) applyBgDataUrl(url);
 });
-appendLog('sys', 'Grbl_ESP32 Form-Designer WYSIWYG 工作台已就绪（默认 A4 全页可编辑，支持组件拖放与签名 KV）。');
+appendLog('sys', 'MakeDie Write (Grbl_ESP32) WYSIWYG 工作台已就绪（支持 USB 串口 / Wi-Fi / 蓝牙 BLE / PWA）。');
 rebuildDocument({ resetPlayback: true });

@@ -15,7 +15,23 @@ export class WifiEsp32Transport extends BaseTransport {
     this.ws = null;
     this._lineBuffer = '';
     this._closing = false;
+    this._wsReconnectTimer = null;
+    this._wsRetryCount = 0;
     this._httpQueue = Promise.resolve();
+  }
+
+  static normalizeHostAndPort(rawHost, fallbackPort = 80) {
+    let host = String(rawHost || '')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/.*$/, '');
+    let port = Number(fallbackPort || 80);
+    const colonIdx = host.lastIndexOf(':');
+    if (colonIdx > 0 && /^\d+$/.test(host.slice(colonIdx + 1))) {
+      port = Number(host.slice(colonIdx + 1)) || port;
+      host = host.slice(0, colonIdx);
+    }
+    return { host, httpPort: Math.max(1, Math.min(65535, port)) };
   }
 
   static isMixedContentBlocked(host) {
@@ -26,22 +42,39 @@ export class WifiEsp32Transport extends BaseTransport {
     return clean !== 'localhost' && clean !== '127.0.0.1';
   }
 
+  get wsConnected() {
+    return Boolean(this.ws && this.ws.readyState === 1);
+  }
+
   get httpBase() {
-    return `http://${this.host}:${this.httpPort}`;
+    return this.httpPort === 80 ? `http://${this.host}` : `http://${this.host}:${this.httpPort}`;
   }
 
   get wsUrl() {
     return `ws://${this.host}:${this.wsPort}`;
   }
 
+  getDiagnostics() {
+    return {
+      host: this.host,
+      httpPort: this.httpPort,
+      wsPort: this.wsPort,
+      httpBase: this.httpBase,
+      wsUrl: this.wsUrl,
+      wsConnected: this.wsConnected,
+      channelMode: this.wsConnected ? 'ws+http' : 'http-only',
+    };
+  }
+
   async connect(options = {}) {
-    const host = String(options.host || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    const parsed = WifiEsp32Transport.normalizeHostAndPort(options.host, options.httpPort || 80);
+    const host = parsed.host;
     if (!host) {
-      throw new Error('请输入 ESP32 控制板的局域网 IP 地址');
+      throw new Error('请输入 ESP32 控制板的局域网 IP 或主机名（如 192.168.4.1 或 grblesp.local）');
     }
     if (WifiEsp32Transport.isMixedContentBlocked(host)) {
       throw new Error(
-        '当前页面运行在 HTTPS 下，浏览器默认会拦截局域网明文 HTTP/WS 请求。请在浏览器站点设置中允许“不安全内容”，或改用本地 http://localhost 运行，或优先使用 USB 串口。'
+        '当前页面为 HTTPS 安全上下文，浏览器默认拦截局域网明文 HTTP/WS。请在站点设置允许“不安全内容”，或用本地 http://localhost，或改用 USB 串口 / 蓝牙 BLE。'
       );
     }
 
@@ -50,12 +83,13 @@ export class WifiEsp32Transport extends BaseTransport {
     }
 
     this.host = host;
-    this.httpPort = Number(options.httpPort || 80);
-    this.wsPort = Number(options.wsPort || 81);
+    this.httpPort = parsed.httpPort;
+    this.wsPort = Math.max(1, Math.min(65535, Number(options.wsPort || 81)));
     this._closing = false;
+    this._wsRetryCount = 0;
     this._lineBuffer = '';
 
-    // 1. 尝试探测 HTTP /command 端点
+    // 1. 探测 HTTP /command 端点
     const probeResp = await this._fetchCommand('?', 3500);
     if (probeResp) {
       for (const line of probeResp) {
@@ -63,11 +97,27 @@ export class WifiEsp32Transport extends BaseTransport {
       }
     }
 
-    // 2. 尝试打开 WebSocket 81 端口（若失败仍可通过 HTTP 轮询使用）
-    await this._openWebSocket().catch(() => null);
-
-    this.emitState(true, `已连接 Wi-Fi ${this.host}`);
+    // 2. 尝试打开 WebSocket 实时通道（失败则自动退回纯 HTTP 模式）
+    const ws = await this._openWebSocket().catch(() => null);
+    const modeLabel = ws ? `HTTP:${this.httpPort} + WS:${this.wsPort}` : `HTTP:${this.httpPort} 轮询`;
+    this.emitState(true, `已连接 Wi-Fi ${this.host} (${modeLabel})`);
     return true;
+  }
+
+  _scheduleWsReconnect() {
+    if (this._closing || !this.connected || this._wsReconnectTimer || this._wsRetryCount >= 3) {
+      return;
+    }
+    const delayMs = 1200 * Math.pow(2, this._wsRetryCount);
+    this._wsRetryCount += 1;
+    this._wsReconnectTimer = setTimeout(() => {
+      this._wsReconnectTimer = null;
+      if (!this._closing && this.connected && !this.wsConnected) {
+        this._openWebSocket().catch(() => {
+          this._scheduleWsReconnect();
+        });
+      }
+    }, delayMs);
   }
 
   async _openWebSocket() {
@@ -91,6 +141,7 @@ export class WifiEsp32Transport extends BaseTransport {
         settled = true;
         clearTimeout(timer);
         this.ws = ws;
+        this._wsRetryCount = 0;
         resolve(ws);
       };
 
@@ -117,6 +168,7 @@ export class WifiEsp32Transport extends BaseTransport {
       ws.onclose = () => {
         if (this.ws === ws) {
           this.ws = null;
+          this._scheduleWsReconnect();
         }
       };
     });
@@ -183,6 +235,14 @@ export class WifiEsp32Transport extends BaseTransport {
     const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     if (arr.length === 1) {
       const b = arr[0];
+      if (this.wsConnected && (b === 0x3f || b === 0x21 || b === 0x7e || b === 0x18)) {
+        try {
+          this.ws.send(arr);
+          return;
+        } catch {
+          // 退回 HTTP /command 通道
+        }
+      }
       if (b === 0x3f) {
         // '?' 实时状态查询
         const lines = await this._fetchCommand('?', 2000).catch(() => []);
@@ -259,6 +319,10 @@ export class WifiEsp32Transport extends BaseTransport {
 
   async disconnect() {
     this._closing = true;
+    if (this._wsReconnectTimer) {
+      clearTimeout(this._wsReconnectTimer);
+      this._wsReconnectTimer = null;
+    }
     if (this.ws) {
       try {
         this.ws.close();

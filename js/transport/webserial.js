@@ -59,7 +59,7 @@ export class WebSerialTransport extends BaseTransport {
 
     this._readLoopPromise = this._startReadLoop();
 
-    // Grbl 串口唤醒握手（参考 ChiXieSerial: b"\r\n\r\n"）
+    // Grbl 串口唤醒握手（CRLF + 状态查询）
     try {
       await this.writeRaw(new Uint8Array([0x0d, 0x0a, 0x0d, 0x0a]));
       await new Promise((resolve) => setTimeout(resolve, 350));

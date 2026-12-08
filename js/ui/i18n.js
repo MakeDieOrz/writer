@@ -1,17 +1,32 @@
 /**
- * 多端平台探测、跨系统（Windows / macOS / iOS / iPadOS / Android）深色模式管理与中英双语 i18n 引擎。
+ * 多端平台探测、跨系统（Windows / macOS / iOS / iPadOS / Android）深色模式管理与中/英/日三语 i18n 引擎。
  */
 
 export const THEME_STORAGE_KEY = 'grbl_writer_theme_mode_v1';
 export const LOCALE_STORAGE_KEY = 'grbl_writer_locale_v1';
+export const SUPPORTED_LOCALES = ['zh-CN', 'en', 'ja'];
 
 const VALID_THEMES = new Set(['auto', 'light', 'dark']);
 let currentLocale = 'zh-CN';
 const localeListeners = new Set();
 
+export function normalizeLocale(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'en' || s.startsWith('en-')) return 'en';
+  if (s === 'ja' || s === 'jp' || s.startsWith('ja-')) return 'ja';
+  return 'zh-CN';
+}
+
 export function detectPlatform() {
   if (typeof navigator === 'undefined') {
-    return { os: 'other', isApple: false, isMobile: false, hasWebSerial: false, modKey: 'Ctrl+' };
+    return {
+      os: 'other',
+      isApple: false,
+      isMobile: false,
+      hasWebSerial: false,
+      hasWebBluetooth: false,
+      modKey: 'Ctrl+',
+    };
   }
   const ua = navigator.userAgent || '';
   const platformStr = navigator.platform || '';
@@ -33,13 +48,15 @@ export function detectPlatform() {
   const isApple = os === 'mac' || os === 'ios' || os === 'ipados';
   const isMobile = os === 'ios' || os === 'android';
   const hasWebSerial = 'serial' in navigator;
+  const hasWebBluetooth = 'bluetooth' in navigator;
   const modKey = isApple ? '⌘' : 'Ctrl+';
 
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.os = os;
     document.documentElement.dataset.serial = hasWebSerial ? '1' : '0';
+    document.documentElement.dataset.bluetooth = hasWebBluetooth ? '1' : '0';
   }
-  return { os, isApple, isMobile, hasWebSerial, modKey };
+  return { os, isApple, isMobile, hasWebSerial, hasWebBluetooth, modKey };
 }
 
 export function getStoredThemeMode() {
@@ -106,9 +123,10 @@ export function cycleThemeMode(currentMode = 'auto') {
 
 export function watchSystemTheme(onChange) {
   if (typeof window === 'undefined') return () => {};
-  const mq = typeof window.matchMedia === 'function'
-    ? window.matchMedia('(prefers-color-scheme: dark)')
-    : null;
+  const mq =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null;
 
   const handleMq = () => {
     const mode = getStoredThemeMode();
@@ -133,26 +151,54 @@ export function watchSystemTheme(onChange) {
 
 const DICTS = {
   'zh-CN': {
-    'app.docTitle': 'Grbl_ESP32 Web Writer — 所见即所得表单设计器 · 签名 KV 字库 · 写字机控制台',
-    'brand.sub': '所见即所得表单画布 · 签字 KV 组件库 · Grbl_ESP32 写字机控制端',
+    'app.docTitle': 'MakeDie Write — 所见即所得表单设计 · 签名 KV · 写字机控制台',
+    'brand.sub': 'MakeDie Write · 所见即所得表单 · USB / Wi-Fi / BLE 控制端',
     'transport.serial': 'USB 串口 (Web Serial)',
     'transport.serialUnsupported': 'USB 串口 (需桌面 Chrome/Edge)',
     'transport.wifi': 'Wi-Fi (Grbl_ESP32)',
+    'transport.bluetooth': '蓝牙 BLE (Web Bluetooth)',
+    'transport.bluetoothUnsupported': '蓝牙 BLE (当前浏览器不支持)',
     'transport.simulator': '内置模拟器 (免硬件预览)',
-    'wifi.hostTitle': 'ESP32 控制板 IP 地址',
-    'wifi.portTitle': 'WebSocket 通信端口',
+    'transport.modeAria': '选择设备连接通道',
+    'transport.baudAria': '选择串口波特率',
+    'bt.profileAria': '选择蓝牙 BLE UART 服务配置',
+    'bt.profileAuto': '自动识别 (NUS/HM-10/ISSC)',
+    'bt.profileNus': 'Nordic UART (NUS)',
+    'bt.profileHm10': 'HM-10 / FFE0',
+    'bt.profileAll': '扫描全部 BLE 设备',
+    'wifi.hostTitle': 'ESP32 IP 或主机名 (如 192.168.4.1 / grblesp.local)',
+    'wifi.httpPortTitle': 'ESP32 HTTP 端口（默认 80）',
+    'wifi.portTitle': 'WebSocket 实时端口（默认 81）',
     'btn.connect': '连接设备',
     'btn.disconnect': '断开连接',
     'btn.gcode': 'G-code',
     'btn.gcodeTitle': '查看、复制或导出当前与全部页 G-code',
     'btn.fw': '固件参数',
     'btn.fwTitle': '读取并修改 Grbl_ESP32 $$ / $S 固件参数',
-    'btn.esp': 'Wi-Fi / SD',
-    'btn.espTitle': 'ESP32 无线配网与 SD 卡文件管理',
-    'btn.langTitle': 'Switch Language / 切换中英文界面',
+    'btn.esp': '无线 / SD',
+    'btn.espTitle': 'ESP32 Wi-Fi (STA/AP)、蓝牙配网与 SD 卡管理',
+    'lang.selectAria': '选择界面语言 / Language / 言語',
+    'pwa.install': '📲 安装应用',
+    'pwa.installTitle': '将 MakeDie Write 安装到手机桌面或电脑应用窗口',
+    'pwa.iosHint': 'iPhone / iPad 请点浏览器底部分享按钮，选择「添加到主屏幕」即可像原生 App 一样运行',
+    'pwa.installed': '已安装为 MakeDie Write 桌面/手机应用',
     'btn.menuAria': '展开/收起组件与模板抽屉',
     'state.disconnected': '未连接',
+    'state.idle': '空闲 Idle',
+    'state.run': '运行中 Run',
+    'state.jog': '点动 Jog',
+    'state.hold': '已暂停 Hold',
+    'state.alarm': '报警 Alarm',
     'state.ready': '已连接 ({mode})',
+
+    'a11y.skipToCanvas': '跳到画布工作区',
+    'a11y.leftPanel': '组件面板、页面预设与字库中心',
+    'a11y.canvasStage': '所见即所得书写画布工作区',
+    'a11y.rightPanel': '属性检查器与机器控制面板',
+    'a11y.mobileDock': '移动端主视图导航',
+    'a11y.closeDialog': '关闭弹窗',
+    'a11y.canvasAria': 'MakeDie Write 书写排版与刀具路径预览画布',
+    'a11y.progressAria': '书写任务进度',
 
     'palette.title': '组件面板（拖到画布）',
     'palette.text': '文本框',
@@ -365,27 +411,56 @@ const DICTS = {
     'theme.effLight': '浅色',
     'lang.switched': '已切换为简体中文界面',
   },
+
   en: {
-    'app.docTitle': 'Grbl_ESP32 Web Writer — WYSIWYG Form Designer · Signer KV · Plotter Control',
-    'brand.sub': 'WYSIWYG Form Canvas · Signer KV Library · Grbl_ESP32 Plotter',
+    'app.docTitle': 'MakeDie Write — WYSIWYG Form Designer · Signer KV · Plotter Control',
+    'brand.sub': 'MakeDie Write · WYSIWYG Canvas · USB / Wi-Fi / BLE Plotter',
     'transport.serial': 'USB Serial (Web Serial)',
     'transport.serialUnsupported': 'USB Serial (Desktop Chrome/Edge only)',
     'transport.wifi': 'Wi-Fi (Grbl_ESP32)',
+    'transport.bluetooth': 'Bluetooth BLE (Web Bluetooth)',
+    'transport.bluetoothUnsupported': 'Bluetooth BLE (Not supported here)',
     'transport.simulator': 'Built-in Simulator (No Hardware)',
-    'wifi.hostTitle': 'ESP32 Controller IP Address',
-    'wifi.portTitle': 'WebSocket Port',
+    'transport.modeAria': 'Select device connection transport',
+    'transport.baudAria': 'Select serial baud rate',
+    'bt.profileAria': 'Select BLE UART service profile',
+    'bt.profileAuto': 'Auto (NUS / HM-10 / ISSC)',
+    'bt.profileNus': 'Nordic UART (NUS)',
+    'bt.profileHm10': 'HM-10 / FFE0',
+    'bt.profileAll': 'Scan All BLE Devices',
+    'wifi.hostTitle': 'ESP32 Host or IP (e.g. 192.168.4.1 / grblesp.local)',
+    'wifi.httpPortTitle': 'ESP32 HTTP Port (default 80)',
+    'wifi.portTitle': 'WebSocket Port (default 81)',
     'btn.connect': 'Connect',
     'btn.disconnect': 'Disconnect',
     'btn.gcode': 'G-code',
     'btn.gcodeTitle': 'Inspect, copy, or download page G-code',
     'btn.fw': 'Firmware',
     'btn.fwTitle': 'Read and tune Grbl_ESP32 $$ / $S settings',
-    'btn.esp': 'Wi-Fi / SD',
-    'btn.espTitle': 'Configure ESP32 Wi-Fi & manage SD card files',
-    'btn.langTitle': '切换中文 / Switch Language',
+    'btn.esp': 'Wireless / SD',
+    'btn.espTitle': 'Configure ESP32 Wi-Fi (STA/AP), Bluetooth & SD card',
+    'lang.selectAria': 'Select Interface Language',
+    'pwa.install': '📲 Install App',
+    'pwa.installTitle': 'Install MakeDie Write on your phone or desktop',
+    'pwa.iosHint': 'On iPhone/iPad Safari, tap Share then "Add to Home Screen" to install MakeDie Write',
+    'pwa.installed': 'MakeDie Write installed as an app',
     'btn.menuAria': 'Toggle Blocks & Presets Drawer',
     'state.disconnected': 'Offline',
+    'state.idle': 'Idle',
+    'state.run': 'Run',
+    'state.jog': 'Jog',
+    'state.hold': 'Hold',
+    'state.alarm': 'Alarm',
     'state.ready': 'Connected ({mode})',
+
+    'a11y.skipToCanvas': 'Skip to canvas workspace',
+    'a11y.leftPanel': 'Blocks palette, page presets, and font library',
+    'a11y.canvasStage': 'WYSIWYG plotting canvas stage',
+    'a11y.rightPanel': 'Inspector and machine control panel',
+    'a11y.mobileDock': 'Mobile workspace navigation',
+    'a11y.closeDialog': 'Close dialog',
+    'a11y.canvasAria': 'MakeDie Write plotting layout and toolpath preview canvas',
+    'a11y.progressAria': 'Plotting job progress',
 
     'palette.title': 'Blocks (Drag to Canvas)',
     'palette.text': 'Text Box',
@@ -598,18 +673,280 @@ const DICTS = {
     'theme.effLight': 'Light',
     'lang.switched': 'Switched interface to English',
   },
+
+  ja: {
+    'app.docTitle': 'MakeDie Write — WYSIWYG 帳票デザイナー · 署名 KV · プロッター制御',
+    'brand.sub': 'MakeDie Write · 用紙プレビュー · USB / Wi-Fi / BLE ペンプロッター',
+    'transport.serial': 'USB シリアル (Web Serial)',
+    'transport.serialUnsupported': 'USB シリアル (PC Chrome/Edge 専用)',
+    'transport.wifi': 'Wi-Fi (Grbl_ESP32)',
+    'transport.bluetooth': 'Bluetooth BLE (Web Bluetooth)',
+    'transport.bluetoothUnsupported': 'Bluetooth BLE (現在のブラウザ非対応)',
+    'transport.simulator': '内蔵シミュレーター (ハードウェア不要)',
+    'transport.modeAria': '接続方式を選択',
+    'transport.baudAria': 'シリアル通信ボーレートを選択',
+    'bt.profileAria': 'BLE UART プロファイルを選択',
+    'bt.profileAuto': '自動検出 (NUS/HM-10/ISSC)',
+    'bt.profileNus': 'Nordic UART (NUS)',
+    'bt.profileHm10': 'HM-10 / FFE0',
+    'bt.profileAll': 'すべての BLE デバイスを検索',
+    'wifi.hostTitle': 'ESP32 の IP またはホスト名 (例: 192.168.4.1 / grblesp.local)',
+    'wifi.httpPortTitle': 'ESP32 HTTP ポート（既定 80）',
+    'wifi.portTitle': 'WebSocket ポート（既定 81）',
+    'btn.connect': '接続',
+    'btn.disconnect': '切断',
+    'btn.gcode': 'G-code',
+    'btn.gcodeTitle': '現在ページおよび全ページの G-code を確認・コピー・保存',
+    'btn.fw': 'FW 設定',
+    'btn.fwTitle': 'Grbl_ESP32 の $$ / $S ファームウェア設定を読み書き',
+    'btn.esp': '無線 / SD',
+    'btn.espTitle': 'ESP32 Wi-Fi (STA/AP)・Bluetooth 設定と SD カード管理',
+    'lang.selectAria': '表示言語を選択 / Select Language',
+    'pwa.install': '📲 アプリ導入',
+    'pwa.installTitle': 'MakeDie Write をスマホや PC にインストール',
+    'pwa.iosHint': 'iPhone / iPad の Safari では共有ボタンから「ホーム画面に追加」でアプリとして使えます',
+    'pwa.installed': 'MakeDie Write をアプリとしてインストールしました',
+    'btn.menuAria': 'ブロックとテンプレートドロワーを開閉',
+    'state.disconnected': '未接続',
+    'state.idle': '待機 Idle',
+    'state.run': '実行中 Run',
+    'state.jog': '手動移動 Jog',
+    'state.hold': '一時停止 Hold',
+    'state.alarm': '警告 Alarm',
+    'state.ready': '接続済み ({mode})',
+
+    'a11y.skipToCanvas': 'キャンバス作業エリアへスキップ',
+    'a11y.leftPanel': 'ブロックパレット・ページプリセット・フォント庫',
+    'a11y.canvasStage': 'WYSIWYG 用紙デザイン・経路プレビューキャンバス',
+    'a11y.rightPanel': 'プロパティインスペクタとマシン制御パネル',
+    'a11y.mobileDock': 'モバイル表示切り替えナビゲーション',
+    'a11y.closeDialog': 'ダイアログを閉じる',
+    'a11y.canvasAria': 'MakeDie Write 用紙レイアウトと筆記経路プレビュー',
+    'a11y.progressAria': '筆記ジョブ進捗',
+
+    'palette.title': 'ブロック（キャンバスへドラッグ）',
+    'palette.text': 'テキスト枠',
+    'palette.textTitle': '用紙へドラッグまたはクリックしてテキスト枠を追加',
+    'palette.signature': '署名枠',
+    'palette.signatureTitle': '署名者 KV のフォントや登録済み連続筆跡を自動適用',
+    'palette.multisign': '複数署名枠',
+    'palette.multisignTitle': '複数署名コンテナ：重複なし複数選択・行跨ぎ分割防止・5軸ランダム配置',
+    'palette.rmb': '漢数字金額',
+    'palette.rmbTitle': '数値を中国語大字金額へ自動変換',
+    'palette.date': '日付枠',
+    'palette.dateTitle': '日付入力用クイックフィールド',
+    'palette.svg': 'SVG ベクター',
+    'palette.svgTitle': '単線 SVG 図形や印鑑枠を読み込み',
+    'palette.helper': 'ヒント：ドラッグ配置や用紙上のダブルタップで直接編集（ピンチ操作で拡大縮小）。',
+
+    'preset.title': 'ページプリセット',
+    'preset.fullpage': '📄 A4 全面テキスト（既定）',
+    'preset.receipt': '🧾 3連領収書 (190×93)',
+    'preset.multisign': '✍️ A4 複数署名シート',
+    'preset.comp': '📖 A4 原稿用紙マス目',
+    'preset.clear': '🧹 キャンバスをクリア',
+
+    'library.title': 'フォント・署名 KV ハブ',
+    'library.kv': '👤 署名者 KV ライブラリ',
+    'library.fonts': '📚 手書きフォントライブラリ',
+    'library.recorder': '✍️ 連続署名を録音',
+    'library.batch': '📑 一括差し込み印刷',
+    'library.batchSingle': '単ページ',
+    'library.importGcode': '📥 外部 G-code 読込',
+
+    'stage.landscape': '横向き',
+    'stage.landscapeTitle': '用紙の縦 / 横向きを切り替え',
+    'stage.guideRuled': '横罫線',
+    'stage.guideComp': '方眼・原稿マス',
+    'stage.guideNone': '白紙（罫線なし）',
+    'stage.frames': '枠表示',
+    'stage.undo': '↩ 元に戻す',
+    'stage.undoTitle': '直前の操作を元に戻す ({mod}Z)',
+    'stage.export': '書き出し',
+    'stage.import': '読み込み',
+    'stage.travel': '空送り',
+    'stage.zoomOut': '－',
+    'stage.zoomFit': '全体表示',
+    'stage.zoomIn': '＋',
+    'stage.extBanner': '外部 G-code プレビュー中',
+    'stage.extExit': 'デザインに戻る',
+
+    'float.dup': '複製',
+    'float.del': '削除',
+    'float.dupTitle': '選択ブロックを複製 ({mod}D)',
+    'float.delTitle': '選択ブロックを削除 (Delete)',
+
+    'play.play': '▶ 再生',
+    'play.pause': '⏸ 一時停止',
+    'play.reset': '■ リセット',
+    'play.speed': '倍率',
+    'status.ready': '準備完了',
+
+    'tab.inspector': 'プロパティ',
+    'tab.machine': 'デバイス制御',
+
+    'prop.backPage': '← ページ設定',
+    'prop.dup': '複製',
+    'prop.del': '削除',
+    'prop.boxName': 'ブロック名',
+    'prop.sigHint': '署名者をタップして KV フォント / 連続署名を切り替え：',
+    'prop.sigSaveKv': '📌 KV に保存',
+    'prop.sigRecord': '✍️ 署名録音',
+
+    'ms.title': 'KV から署名者を重複なしで選択（行分割なし）：',
+    'ms.manageKv': 'KV 管理',
+    'ms.searchPlaceholder': '署名者を検索...',
+    'ms.selectAll': '全選択',
+    'ms.clear': 'クリア',
+    'ms.shuffle': 'シャッフル',
+    'ms.reroll': '🎲 再抽選',
+    'ms.baseGap': '基本間隔 (mm)',
+    'ms.scatterLabel': '全体ランダム倍率',
+    'ms.randomTitle': '🎲 署名ごとのランダム揺らぎ',
+    'ms.randomDefault': '既定値',
+    'ms.jitterY': '上下揺らぎ (±mm)',
+    'ms.jitterX': '左右揺らぎ (±mm)',
+    'ms.sizeJitter': 'サイズ揺らぎ (±%)',
+    'ms.gapJitter': '横間隔 (±mm)',
+    'ms.lineGapJitter': '行間揺らぎ (±mm)',
+    'ms.randomZero': 'すべて 0',
+
+    'rmb.placeholder': '金額を入力 例: 1280.5',
+    'rmb.convert': '変換',
+    'prop.textContent': '内容（用紙をダブルクリックでも編集可）',
+    'prop.fontCardTitle': 'フォント・スタイル・オフセット',
+    'prop.fontBinding': 'フォント / 署名バインド',
+    'prop.fontSize': '文字サイズ (mm)',
+    'prop.charSpacing': '字間 (mm)',
+    'prop.lineHeight': '行高 (mm)',
+    'prop.align': '配置',
+    'prop.alignLeft': '左揃え',
+    'prop.alignCenter': '中央揃え',
+    'prop.alignRight': '右揃え',
+    'prop.skew': '傾き角 (°)',
+    'prop.tps': '個別 TPS (0~1)',
+    'prop.tpsPlaceholder': '全体設定',
+    'prop.offsetX': '枠内 X 補正 (mm)',
+    'prop.offsetY': '枠内 Y 補正 (mm)',
+    'prop.layoutMode': 'レイアウト方式',
+    'prop.layoutFlow': '流し込み組版',
+    'prop.layoutGrid': 'マス目揃え',
+    'prop.gridCell': 'マスサイズ (mm)',
+    'prop.wrap': '折り返し',
+    'prop.indent': '字下げ',
+    'prop.autopaginate': '自動改ページ',
+    'prop.locked': '固定',
+    'prop.visible': '筆記出力',
+
+    'geo.title': '座標とサイズ (mm)',
+    'geo.centerH': '水平中央',
+    'geo.fillPage': 'ページ全体',
+    'geo.w': '幅 (mm)',
+    'geo.h': '高さ (mm)',
+
+    'page.title': '用紙設定と既定フォント',
+    'page.w': '用紙幅 (mm)',
+    'page.h': '用紙高 (mm)',
+    'page.defaultFont': '全体既定フォント（ブロック未指定時に適用）',
+    'page.usePersonal': '個人手書き単字の上書きを優先',
+
+    'bg.title': '下絵背景（位置合わせ専用・筆記しない）',
+    'bg.upload': '下絵を選択',
+    'bg.clear': '消去',
+    'bg.show': '下絵を表示',
+    'bg.opacity': '不透明度',
+    'bg.fitMode': '配置方式',
+    'bg.fitStretch': '引き伸ばし',
+    'bg.fitContain': '比率を維持',
+    'bg.scale': '拡大縮小',
+    'bg.offsetX': 'X オフセット (mm)',
+    'bg.offsetY': 'Y オフセット (mm)',
+
+    'tps.title': '手書きゆらぎ (TPS)',
+    'tps.reroll': '再生成',
+    'tps.ttfMode': 'TTF 単線抽出アルゴリズム',
+    'tps.ttfMedianFit': '筆順フィット単線（推奨・途切れ防止）',
+    'tps.ttfSkeleton': '純トポロジー細線化（続け字保持）',
+    'tps.smooth': 'Catmull-Rom 筆跡スムージング',
+    'tps.strength': 'TPS 変形',
+    'tps.sizeJitter': 'サイズ揺らぎ',
+    'tps.angleJitter': '角度揺らぎ',
+    'tps.baselineJitter': 'ベースライン揺らぎ',
+    'tps.strokeNoise': '線のしなり',
+    'outline.title': '用紙ブロック一覧（タップで選択）',
+
+    'exec.title': '筆記実行',
+    'exec.start': '▶ 現在ページを筆記開始',
+    'exec.startBatch': '📚 全ページ連続筆記（用紙交換で停止）',
+    'exec.pause': '⏸ 一時停止',
+    'exec.stop': '⏹ 緊急停止 / リセット',
+    'exec.speedProfile': '速度・品質プロファイル',
+    'exec.patrol': '📐 外周パトロール',
+    'exec.penDown': '✒️ ペン下げテスト',
+    'exec.penUp': '⬆️ ペン上げ復帰',
+
+    'jog.title': '手動ジョグと原点復帰',
+    'jog.home': '原点へ(0,0)',
+    'jog.setOrigin': '現在地を原点',
+    'jog.unlock': '$X ロック解除',
+
+    'axis.title': '座標系と XY 軸マッピング',
+    'axis.reset': '↻ 標準方向に戻す',
+    'axis.dirLabel': '用紙方向プリセット',
+    'axis.xMap': '横軸 (→ 右)',
+    'axis.yMap': '縦軸 (↓ 下)',
+    'axis.pos': '+ 正方向',
+    'axis.neg': '- 負方向',
+
+    'cfg.summary': '⚙️ マシンプリセットとペン上下校正',
+    'cfg.devicePreset': 'ハードウェアプリセット',
+    'cfg.sendMode': 'ストリーミング制御方式',
+    'cfg.penType': 'ペン昇降機構',
+    'cfg.penSpeed': '昇降速度',
+    'cfg.pauseTime': '待機時間 (G4 s)',
+    'cfg.writeSpeed': '筆記速度',
+    'cfg.travelSpeed': '移動速度',
+    'cfg.originCorner': '原点コーナー',
+    'cfg.writeDone': '完了後位置',
+    'cfg.offsetX': '全体 X オフセット',
+    'cfg.offsetY': '全体 Y オフセット',
+    'cfg.simplifyTol': 'パス間引き (mm)',
+    'cfg.connectGap': '近接無昇降 (mm)',
+    'cfg.flip180': '用紙 180° 回転',
+    'cfg.autoOrigin': '開始時自動 G92 原点',
+    'cfg.compactGcode': 'モーダル省略 G-code',
+    'cfg.optimizeOrder': '最短順ブロック並び替え',
+    'cfg.pauseOnPenUp': 'ペン上げ時も待機',
+
+    'console.title': 'Grbl コンソール',
+    'console.clear': '消去',
+    'console.send': '送信',
+    'console.placeholder': 'コマンド例: $$, $X, G0 X10 Y0...',
+
+    'dock.canvas': '用紙',
+    'dock.palette': '追加',
+    'dock.inspector': '設定',
+    'dock.machine': '制御',
+
+    'theme.auto': 'テーマ：システム連動（現在{eff}・クリックで切替）',
+    'theme.dark': 'テーマ：ダークモード（クリックで切替）',
+    'theme.light': 'テーマ：ライトモード（クリックで切替）',
+    'theme.effDark': 'ダーク',
+    'theme.effLight': 'ライト',
+    'lang.switched': '表示言語を日本語に切り替えました',
+  },
 };
 
 export function initLocale() {
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);
     const urlLang = params.get('lang');
-    if (urlLang === 'en' || urlLang === 'zh-CN') {
-      currentLocale = urlLang;
+    if (urlLang) {
+      currentLocale = normalizeLocale(urlLang);
     } else {
       try {
         const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
-        if (saved === 'en' || saved === 'zh-CN') currentLocale = saved;
+        if (saved) currentLocale = normalizeLocale(saved);
       } catch {
         // default zh-CN
       }
@@ -623,7 +960,7 @@ export function getLocale() {
 }
 
 export function setLocale(locale) {
-  currentLocale = locale === 'en' ? 'en' : 'zh-CN';
+  currentLocale = normalizeLocale(locale);
   try {
     localStorage.setItem(LOCALE_STORAGE_KEY, currentLocale);
   } catch {
@@ -655,11 +992,18 @@ export function t(key, vars = {}) {
   return str;
 }
 
+export function getDictKeys(locale = 'zh-CN') {
+  return Object.keys(DICTS[locale] || {});
+}
+
 export function applyI18nToDom(root = document) {
   if (!root) return;
   if (root === document && document.documentElement) {
     document.documentElement.lang = currentLocale;
     document.title = t('app.docTitle');
+    if (document.body) {
+      document.body.dataset.locale = currentLocale;
+    }
   }
   const modVars = {
     mod: ['mac', 'ios', 'ipados'].includes(document.documentElement?.dataset?.os) ? '⌘' : 'Ctrl+',

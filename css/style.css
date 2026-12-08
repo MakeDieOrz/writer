@@ -189,10 +189,58 @@ button.mobile-left-btn {
   flex-shrink: 0;
 }
 
-.lang-toggle-btn {
-  min-width: 34px;
+.lang-select {
+  width: auto;
+  min-width: 68px;
+  height: 28px;
+  padding: 2px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.skip-link:focus-visible {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 200;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
   font-weight: 700;
-  letter-spacing: 0.02em;
+  text-decoration: none;
+  box-shadow: var(--shadow-md);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .mobile-dock {

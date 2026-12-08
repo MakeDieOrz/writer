@@ -5,8 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
   <meta id="meta-theme-color" name="theme-color" content="#f3f6fa" />
+  <meta name="application-name" content="MakeDie Write" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="MakeDie Write" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <script>
     (function () {
       try {
@@ -26,38 +31,43 @@
       } catch (e) {}
     })();
   </script>
-  <title>Grbl_ESP32 Web Writer — 所见即所得表单设计器 · 签名 KV 字库 · 写字机控制台</title>
+  <title>MakeDie Write — 所见即所得表单设计 · 签名 KV · 写字机控制台</title>
   <link
     rel="icon"
     type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EG%3C/text%3E%3C/svg%3E"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EM%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261208r10" />
+  <link rel="stylesheet" href="./css/style.css?v=20261208r11" />
 </head>
 <body data-mobile-view="canvas" data-left-drawer="closed">
+  <a href="#canvas-stage" class="skip-link visually-hidden" data-i18n="a11y.skipToCanvas">跳到画布工作区</a>
+  <div id="sr-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+  <div id="sr-alert" class="visually-hidden" aria-live="assertive" aria-atomic="true"></div>
+
   <!-- 顶部主控制栏 -->
   <header class="topbar">
     <div class="topbar-left">
-      <button id="mobile-left-btn" type="button" class="btn btn-icon mobile-left-btn" data-i18n-aria="btn.menuAria" data-i18n-title="btn.menuAria" aria-label="展开/收起组件与模板抽屉" title="展开/收起组件与模板抽屉">☰</button>
+      <button id="mobile-left-btn" type="button" class="btn btn-icon mobile-left-btn" aria-expanded="false" aria-controls="panel-left" data-i18n-aria="btn.menuAria" data-i18n-title="btn.menuAria" aria-label="展开/收起组件与模板抽屉" title="展开/收起组件与模板抽屉">☰</button>
       <div class="brand">
-        <span class="brand-badge" aria-hidden="true">G</span>
+        <span class="brand-badge" aria-hidden="true">M</span>
         <div>
-          <h1 class="brand-title">Grbl_ESP32 Web Writer</h1>
-          <p class="brand-sub" data-i18n="brand.sub">所见即所得表单画布 · 签字 KV 组件库 · Grbl_ESP32 控制端</p>
+          <h1 class="brand-title">MakeDie Write</h1>
+          <p class="brand-sub" data-i18n="brand.sub">MakeDie Write · 所见即所得表单 · USB / Wi-Fi / BLE 控制端</p>
         </div>
       </div>
 
       <div class="divider-v"></div>
 
       <div class="conn-group">
-        <select id="transport-mode" class="select-sm" title="选择连接通道">
+        <select id="transport-mode" class="select-sm" data-testid="transport-mode" data-i18n-aria="transport.modeAria" aria-label="选择设备连接通道" title="选择连接通道">
           <option value="serial" data-i18n="transport.serial">USB 串口 (Web Serial)</option>
           <option value="wifi" data-i18n="transport.wifi">Wi-Fi (Grbl_ESP32)</option>
+          <option value="bluetooth" data-i18n="transport.bluetooth">蓝牙 BLE (Web Bluetooth)</option>
           <option value="simulator" data-i18n="transport.simulator">内置模拟器 (免硬件测试)</option>
         </select>
 
         <div id="serial-opts" class="inline-opts">
-          <select id="baud-rate" class="select-sm" title="串口波特率">
+          <select id="baud-rate" class="select-sm" data-i18n-aria="transport.baudAria" aria-label="选择串口波特率" title="串口波特率">
             <option value="115200" selected>115200</option>
             <option value="250000">250000</option>
             <option value="57600">57600</option>
@@ -67,32 +77,52 @@
         </div>
 
         <div id="wifi-opts" class="inline-opts hidden">
-          <input id="wifi-host" type="text" class="input-sm mono" placeholder="192.168.1.100" data-i18n-title="wifi.hostTitle" title="ESP32 控制板 IP" />
-          <input id="wifi-ws-port" type="number" class="input-xs mono" value="81" data-i18n-title="wifi.portTitle" title="WebSocket 端口" />
+          <input id="wifi-host" type="text" list="wifi-host-presets" class="input-sm mono" data-testid="wifi-host" placeholder="192.168.1.100" data-i18n-title="wifi.hostTitle" data-i18n-aria="wifi.hostTitle" aria-label="ESP32 IP 或主机名" title="ESP32 IP 或主机名" />
+          <datalist id="wifi-host-presets">
+            <option value="192.168.4.1"></option>
+            <option value="192.168.1.100"></option>
+            <option value="grblesp.local"></option>
+          </datalist>
+          <input id="wifi-http-port" type="number" class="input-xs mono" value="80" min="1" max="65535" data-testid="wifi-http-port" data-i18n-title="wifi.httpPortTitle" data-i18n-aria="wifi.httpPortTitle" aria-label="ESP32 HTTP 端口" title="ESP32 HTTP 端口（默认 80）" />
+          <input id="wifi-ws-port" type="number" class="input-xs mono" value="81" min="1" max="65535" data-testid="wifi-ws-port" data-i18n-title="wifi.portTitle" data-i18n-aria="wifi.portTitle" aria-label="WebSocket 实时端口" title="WebSocket 实时端口（默认 81）" />
         </div>
 
-        <button id="connect-btn" type="button" class="btn btn-primary" data-i18n="btn.connect">连接设备</button>
+        <div id="bt-opts" class="inline-opts hidden">
+          <select id="bt-profile" class="select-sm" data-testid="bt-profile" data-i18n-aria="bt.profileAria" aria-label="选择蓝牙 BLE UART 服务配置">
+            <option value="auto" data-i18n="bt.profileAuto">自动识别 (NUS/HM-10/ISSC)</option>
+            <option value="nus" data-i18n="bt.profileNus">Nordic UART (NUS)</option>
+            <option value="hm10" data-i18n="bt.profileHm10">HM-10 / FFE0</option>
+            <option value="all" data-i18n="bt.profileAll">扫描全部 BLE 设备</option>
+          </select>
+        </div>
+
+        <button id="connect-btn" type="button" class="btn btn-primary" data-testid="connect-btn" data-i18n="btn.connect">连接设备</button>
       </div>
     </div>
 
     <div class="topbar-right">
-      <div id="machine-state-pill" class="state-pill state-disconnected" data-i18n="state.disconnected">未连接</div>
-      <div id="coord-readout" class="coord-readout mono">X: 0.000  Y: 0.000  Z: 0.000</div>
+      <div id="machine-state-pill" class="state-pill state-disconnected" data-testid="machine-state-pill" data-i18n="state.disconnected">未连接</div>
+      <div id="coord-readout" class="coord-readout mono" data-testid="coord-readout">X: 0.000  Y: 0.000  Z: 0.000</div>
 
       <div class="divider-v"></div>
 
-      <button id="open-gcode-btn" type="button" class="btn btn-ghost" data-i18n="btn.gcode" data-i18n-title="btn.gcodeTitle" title="查看并导出当前页 G-code">G-code</button>
-      <button id="open-fw-btn" type="button" class="btn btn-ghost" data-i18n="btn.fw" data-i18n-title="btn.fwTitle" title="读取并修改 $$ / $S 固件参数">固件参数</button>
-      <button id="open-esp-btn" type="button" class="btn btn-ghost" data-i18n="btn.esp" data-i18n-title="btn.espTitle" title="ESP32 Wi-Fi 配网与 SD 卡管理">Wi-Fi / SD</button>
-      <button id="lang-toggle-btn" type="button" class="btn btn-xs btn-ghost lang-toggle-btn" data-i18n-title="btn.langTitle" aria-label="切换中英文界面" title="Switch Language / 切换中英文界面">EN</button>
-      <button id="theme-toggle-btn" type="button" class="btn btn-icon" aria-label="切换深色/浅色主题" title="主题：跟随系统">🌗</button>
+      <button id="open-gcode-btn" type="button" class="btn btn-ghost" data-testid="open-gcode-btn" data-i18n="btn.gcode" data-i18n-title="btn.gcodeTitle" title="查看并导出当前页 G-code">G-code</button>
+      <button id="open-fw-btn" type="button" class="btn btn-ghost" data-testid="open-fw-btn" data-i18n="btn.fw" data-i18n-title="btn.fwTitle" title="读取并修改 $$ / $S 固件参数">固件参数</button>
+      <button id="open-esp-btn" type="button" class="btn btn-ghost" data-testid="open-esp-btn" data-i18n="btn.esp" data-i18n-title="btn.espTitle" title="ESP32 Wi-Fi (STA/AP)、蓝牙配网与 SD 卡管理">无线 / SD</button>
+      <button id="pwa-install-btn" type="button" class="btn btn-xs btn-ghost hidden" data-testid="pwa-install-btn" data-i18n="pwa.install" data-i18n-title="pwa.installTitle" title="安装 MakeDie Write 到手机或桌面">📲 安装应用</button>
+      <select id="lang-select" class="select-xs lang-select" data-testid="lang-select" data-i18n-aria="lang.selectAria" data-i18n-title="lang.selectAria" aria-label="选择界面语言 / Language / 言語" title="选择界面语言 / Language / 言語">
+        <option value="zh-CN">中文</option>
+        <option value="en">EN</option>
+        <option value="ja">日本語</option>
+      </select>
+      <button id="theme-toggle-btn" type="button" class="btn btn-icon" data-testid="theme-toggle-btn" aria-label="切换深色/浅色主题" title="主题：跟随系统">🌗</button>
     </div>
   </header>
 
   <!-- 三栏所见即所得表单设计工作台 -->
   <main class="workbench">
     <!-- 左栏：组件面板 + 页面模板 + 字库/KV/签名入口 -->
-    <aside class="panel panel-left">
+    <aside id="panel-left" class="panel panel-left" data-i18n-aria="a11y.leftPanel" aria-label="组件面板、页面预设与字库中心">
       <div class="panel-body">
         <section class="card">
           <div class="card-head">
@@ -146,16 +176,16 @@
             <span class="card-title" data-i18n="library.title">字库与签字 KV 中心</span>
           </div>
           <div class="preset-list">
-            <button id="open-kv-studio-btn" type="button" class="btn btn-sm btn-primary preset-btn">
+            <button id="open-kv-studio-btn" type="button" class="btn btn-sm btn-primary preset-btn" data-testid="open-kv-studio-btn">
               <span data-i18n="library.kv">👤 签字人 KV 库</span>
               <span id="kv-count-badge" class="pill-count">4</span>
             </button>
-            <button id="open-font-studio-btn" type="button" class="btn btn-sm btn-ghost preset-btn">
+            <button id="open-font-studio-btn" type="button" class="btn btn-sm btn-ghost preset-btn" data-testid="open-font-studio-btn">
               <span data-i18n="library.fonts">📚 手写字体库</span>
               <span id="font-count-badge" class="pill-count">17</span>
             </button>
             <button id="open-recorder-btn" type="button" class="btn btn-sm btn-ghost preset-btn" data-i18n="library.recorder">✍️ 录制连笔签名</button>
-            <button id="open-batch-dialog-btn" type="button" class="btn btn-sm btn-ghost preset-btn">
+            <button id="open-batch-dialog-btn" type="button" class="btn btn-sm btn-ghost preset-btn" data-testid="open-batch-dialog-btn">
               <span data-i18n="library.batch">📑 批量多页套打</span>
               <span id="batch-count-badge" class="pill-count" data-i18n="library.batchSingle">单页</span>
             </button>
@@ -169,13 +199,13 @@
     </aside>
 
     <!-- 中栏：核心所见即所得画布舞台 -->
-    <section class="canvas-stage">
+    <section id="canvas-stage" class="canvas-stage" tabindex="-1" data-i18n-aria="a11y.canvasStage" aria-label="所见即所得书写画布工作区">
       <div class="stage-toolbar">
         <div class="toolbar-group">
           <div id="page-tabs" class="page-tabs">
             <button type="button" class="page-tab active">第 1 页</button>
           </div>
-          <select id="paper-preset" class="select-xs" title="纸张尺寸">
+          <select id="paper-preset" class="select-xs" data-testid="paper-preset" aria-label="纸张尺寸" title="纸张尺寸">
             <option value="A4">A4 (210×297)</option>
             <option value="A5">A5 (148×210)</option>
             <option value="B5">B5 (176×250)</option>
@@ -188,7 +218,7 @@
             <input id="paper-landscape" type="checkbox" />
             <span data-i18n="stage.landscape">横向</span>
           </label>
-          <select id="page-guide-style" class="select-xs" title="页面底纹参考线">
+          <select id="page-guide-style" class="select-xs" aria-label="页面底纹参考线" title="页面底纹参考线">
             <option value="ruled" data-i18n="stage.guideRuled">横线底纹</option>
             <option value="composition" data-i18n="stage.guideComp">方格底纹</option>
             <option value="none" data-i18n="stage.guideNone">无底纹</option>
@@ -217,12 +247,12 @@
       </div>
 
       <div id="canvas-wrap" class="canvas-wrap">
-        <canvas id="preview-canvas"></canvas>
+        <canvas id="preview-canvas" role="img" data-testid="preview-canvas" data-i18n-aria="a11y.canvasAria" aria-label="MakeDie Write 书写排版与刀具路径预览画布"></canvas>
 
         <!-- 选中组件上方的悬浮快捷工具条 -->
         <div id="canvas-float-bar" class="canvas-float-bar hidden">
-          <span id="float-badge" class="float-badge">📝</span>
-          <select id="float-font-select" class="select-xs float-font-sel" title="快速切换该框字体 / 签名"></select>
+          <span id="float-badge" class="float-badge" aria-hidden="true">📝</span>
+          <select id="float-font-select" class="select-xs float-font-sel" aria-label="快速切换该框字体 / 签名" title="快速切换该框字体 / 签名"></select>
           <button id="float-size-dec" type="button" class="btn btn-xs btn-ghost" title="减小字号">A-</button>
           <span id="float-size-val" class="mono float-size-val">6.2</span>
           <button id="float-size-inc" type="button" class="btn btn-xs btn-ghost" title="增大字号">A+</button>
@@ -233,7 +263,7 @@
 
         <!-- 双击组件时直接在纸面上弹出的就地编辑器 -->
         <div id="canvas-inline-editor" class="canvas-inline-editor hidden">
-          <textarea id="canvas-inline-textarea" class="inline-editor-input" placeholder="直接输入文本..."></textarea>
+          <textarea id="canvas-inline-textarea" class="inline-editor-input" aria-label="画布就地文本编辑框" placeholder="直接输入文本..."></textarea>
         </div>
 
         <!-- 外部 G-code 预览横幅 -->
@@ -247,7 +277,7 @@
         <div class="playback-left">
           <button id="play-preview-btn" type="button" class="btn btn-sm btn-ghost" data-i18n="play.play">▶ 回放</button>
           <button id="stop-preview-btn" type="button" class="btn btn-sm btn-ghost" data-i18n="play.reset">■ 重置</button>
-          <input id="playback-slider" type="range" min="0" max="1" step="0.002" value="1" class="playback-slider" />
+          <input id="playback-slider" type="range" min="0" max="1" step="0.002" value="1" class="playback-slider" aria-label="笔迹回放进度条" />
           <label class="speed-pill">
             <span data-i18n="play.speed">倍速</span>
             <select id="playback-speed" class="select-xs">
@@ -266,14 +296,14 @@
     </section>
 
     <!-- 右栏：上下文属性检查器 / 设备控制 -->
-    <aside class="panel panel-right">
-      <div class="panel-tabs">
-        <button type="button" class="tab-btn active" data-right-tab="inspector" data-i18n="tab.inspector">属性</button>
-        <button type="button" class="tab-btn" data-right-tab="machine" data-i18n="tab.machine">设备控制</button>
+    <aside id="panel-right" class="panel panel-right" data-i18n-aria="a11y.rightPanel" aria-label="属性检查器与机器控制面板">
+      <div class="panel-tabs" role="tablist" data-i18n-aria="a11y.rightPanel" aria-label="工作面板视图切换">
+        <button id="right-tab-inspector" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="right-panel-inspector" tabindex="0" data-right-tab="inspector" data-i18n="tab.inspector">属性</button>
+        <button id="right-tab-machine" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="right-panel-machine" tabindex="-1" data-right-tab="machine" data-i18n="tab.machine">设备控制</button>
       </div>
 
       <!-- Tab 1: 上下文属性检查器 -->
-      <div class="panel-body" data-right-panel="inspector">
+      <div id="right-panel-inspector" class="panel-body" role="tabpanel" aria-labelledby="right-tab-inspector" data-right-panel="inspector">
         <!-- 1A. 选中组件时的属性视图 -->
         <div id="prop-element-panel" class="hidden">
           <section class="card">
@@ -609,29 +639,29 @@
             <div class="card-head">
               <span class="card-title" data-i18n="outline.title">画布组件大纲（点击选中）</span>
             </div>
-            <div id="prop-outline-list" class="outline-list"></div>
+            <div id="prop-outline-list" class="outline-list" data-testid="box-list"></div>
           </section>
         </div>
       </div>
 
       <!-- Tab 2: 设备控制与 Grbl 参数 -->
-      <div class="panel-body hidden" data-right-panel="machine">
+      <div id="right-panel-machine" class="panel-body hidden" role="tabpanel" aria-labelledby="right-tab-machine" data-right-panel="machine">
         <section class="card">
           <div class="card-head">
             <span class="card-title" data-i18n="exec.title">书写执行</span>
             <span id="job-progress-text" class="mono helper-text" data-i18n="status.ready">就绪</span>
           </div>
 
-          <div class="progress-track">
+          <div id="job-progress-wrap" class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-i18n-aria="a11y.progressAria" aria-label="书写任务进度">
             <div id="job-progress-bar" class="progress-fill" style="width: 0%"></div>
           </div>
 
           <div class="exec-actions">
-            <button id="start-write-btn" type="button" class="btn btn-primary" data-i18n="exec.start">▶ 开始书写当前页</button>
+            <button id="start-write-btn" type="button" class="btn btn-primary" data-testid="start-write-btn" data-i18n="exec.start">▶ 开始书写当前页</button>
             <button id="start-batch-write-btn" type="button" class="btn btn-sm btn-ghost" data-i18n="exec.startBatch" disabled>📚 批量写全部页（换纸暂停）</button>
             <div class="exec-sub-actions">
-              <button id="pause-write-btn" type="button" class="btn btn-warning" data-i18n="exec.pause" disabled>⏸ 暂停</button>
-              <button id="stop-write-btn" type="button" class="btn btn-danger" data-i18n="exec.stop" disabled>⏹ 急停复位</button>
+              <button id="pause-write-btn" type="button" class="btn btn-warning" data-testid="pause-write-btn" data-i18n="exec.pause" disabled>⏸ 暂停</button>
+              <button id="stop-write-btn" type="button" class="btn btn-danger" data-testid="stop-write-btn" data-i18n="exec.stop" disabled>⏹ 急停复位</button>
             </div>
           </div>
 
@@ -646,7 +676,7 @@
           </label>
 
           <div class="exec-sub-actions">
-            <button id="patrol-btn" type="button" class="btn btn-sm btn-ghost" data-i18n="exec.patrol" title="抬笔绕当前页内容边界走一圈检查纸张位置">📐 物理巡边</button>
+            <button id="patrol-btn" type="button" class="btn btn-sm btn-ghost" data-testid="patrol-btn" data-i18n="exec.patrol" title="抬笔绕当前页内容边界走一圈检查纸张位置">📐 物理巡边</button>
             <button id="pen-toggle-btn" type="button" class="btn btn-sm btn-ghost" data-i18n="exec.penDown">✒️ 落笔测试</button>
           </div>
         </section>
@@ -654,7 +684,7 @@
         <section class="card">
           <div class="card-head">
             <span class="card-title" data-i18n="jog.title">手动点动与归位</span>
-            <select id="jog-step" class="select-xs">
+            <select id="jog-step" class="select-xs" aria-label="点动步距 (mm)">
               <option value="0.1">0.1 mm</option>
               <option value="1">1 mm</option>
               <option value="5">5 mm</option>
@@ -745,7 +775,6 @@
                 <select id="device-preset">
                   <option value="grbl_esp32_stepper">通用 Grbl_ESP32（步进 Z 轴）</option>
                   <option value="grbl_esp32_servo">通用 Grbl_ESP32（舵机 / 电磁铁 M3）</option>
-                  <option value="chixie_esp32_compat">炽写 ESP32 兼容预设</option>
                 </select>
               </label>
               <label class="field">
@@ -868,10 +897,10 @@
             <button id="clear-log-btn" type="button" class="btn btn-xs btn-ghost" data-i18n="console.clear">清空</button>
           </div>
 
-          <div id="console-log" class="console-log mono" aria-live="polite"></div>
+          <div id="console-log" class="console-log mono" data-testid="console-log" aria-live="polite"></div>
 
           <form id="console-form" class="console-input-row">
-            <input id="console-cmd-input" type="text" class="input-sm mono" data-i18n-placeholder="console.placeholder" placeholder="输入指令如 $$、$X、G0 X10 Y0..." autocomplete="off" />
+            <input id="console-cmd-input" type="text" class="input-sm mono" aria-label="输入 Grbl 命令行指令" data-i18n-placeholder="console.placeholder" placeholder="输入指令如 $$、$X、G0 X10 Y0..." autocomplete="off" />
             <button type="submit" class="btn btn-sm btn-primary" data-i18n="console.send">发送</button>
           </form>
         </section>
@@ -880,25 +909,25 @@
   </main>
 
   <!-- Toast 容器 -->
-  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <div id="toast-container" class="toast-container" aria-hidden="true"></div>
 
   <!-- 弹窗 1: 固件参数 $$ / $S -->
-  <dialog id="fw-dialog" class="modal">
+  <dialog id="fw-dialog" class="modal" aria-labelledby="fw-dialog-title">
     <div class="modal-head">
-      <h2>Grbl_ESP32 固件参数 ($$ / $S)</h2>
-      <button id="fw-close-btn" type="button" class="btn btn-icon">✕</button>
+      <h2 id="fw-dialog-title">Grbl_ESP32 固件参数 ($$ / $S)</h2>
+      <button id="fw-close-btn" type="button" class="btn btn-icon" data-i18n-aria="a11y.closeDialog" aria-label="关闭弹窗">✕</button>
     </div>
     <div class="modal-toolbar">
-      <input id="fw-search" type="search" class="input-sm" placeholder="搜索参数名或说明（如 $100、StepsPerMm、PWM）..." />
+      <input id="fw-search" type="search" class="input-sm" aria-label="搜索固件参数" placeholder="搜索参数名或说明（如 $100、StepsPerMm、PWM）..." />
       <span id="fw-status" class="helper-text"></span>
     </div>
     <div class="modal-scroll">
       <table class="data-table">
         <thead>
           <tr>
-            <th style="width: 28%">参数键</th>
-            <th style="width: 24%">当前值</th>
-            <th>参数说明</th>
+            <th scope="col" style="width: 28%">参数键</th>
+            <th scope="col" style="width: 24%">当前值</th>
+            <th scope="col">参数说明</th>
           </tr>
         </thead>
         <tbody id="fw-table-body">
@@ -914,21 +943,21 @@
     </div>
   </dialog>
 
-  <!-- 弹窗 2: ESP32 Wi-Fi 配网 & SD 卡管理 -->
-  <dialog id="esp-dialog" class="modal">
+  <!-- 弹窗 2: ESP32 Wi-Fi / 蓝牙配网 & SD 卡管理 -->
+  <dialog id="esp-dialog" class="modal" aria-labelledby="esp-dialog-title">
     <div class="modal-head">
-      <h2>ESP32 无线配网 & SD 卡脱机管理</h2>
-      <button id="esp-close-btn" type="button" class="btn btn-icon">✕</button>
+      <h2 id="esp-dialog-title">ESP32 无线配网 &amp; SD 卡脱机管理</h2>
+      <button id="esp-close-btn" type="button" class="btn btn-icon" data-i18n-aria="a11y.closeDialog" aria-label="关闭弹窗">✕</button>
     </div>
-    <div class="panel-tabs modal-tabs">
-      <button type="button" class="tab-btn active" data-esp-tab="wifi">Wi-Fi / 蓝牙配网</button>
-      <button type="button" class="tab-btn" data-esp-tab="sd">SD 卡文件管理</button>
+    <div class="panel-tabs modal-tabs" role="tablist" aria-label="ESP32 无线与 SD 管理标签">
+      <button id="esp-tab-wifi" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="esp-panel-wifi" tabindex="0" data-esp-tab="wifi">Wi-Fi / 蓝牙配网</button>
+      <button id="esp-tab-sd" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="esp-panel-sd" tabindex="-1" data-esp-tab="sd">SD 卡文件管理</button>
     </div>
 
-    <div class="modal-body" data-esp-panel="wifi">
+    <div id="esp-panel-wifi" class="modal-body" role="tabpanel" aria-labelledby="esp-tab-wifi" data-esp-panel="wifi">
       <div class="form-grid">
         <div class="inline-row">
-          <select id="esp-ap-list" class="select-sm" style="flex:1">
+          <select id="esp-ap-list" class="select-sm" aria-label="扫描到的 Wi-Fi 热点列表" style="flex:1">
             <option value="">点击右侧扫描周边 Wi-Fi ([ESP410])</option>
           </select>
           <button id="esp-scan-wifi-btn" type="button" class="btn btn-sm btn-ghost">扫描 Wi-Fi</button>
@@ -943,22 +972,37 @@
             <input id="esp-sta-pwd" type="password" placeholder="输入热点密码" />
           </label>
         </div>
-        <div class="inline-row">
+        <div class="inline-row wrap-row">
           <button id="esp-apply-sta-btn" type="button" class="btn btn-sm btn-primary">配置为 STA Wi-Fi 模式</button>
-          <button id="esp-query-ip-btn" type="button" class="btn btn-sm btn-ghost">查询板卡 IP ([ESP111])</button>
+          <button id="esp-query-ip-btn" type="button" class="btn btn-sm btn-ghost">查询并填入 IP ([ESP111])</button>
         </div>
 
         <hr class="sep" />
 
+        <div class="form-grid two-col">
+          <label class="field">
+            <span>AP 热点名称 ([ESP105])</span>
+            <input id="esp-ap-ssid" type="text" value="MakeDie_AP" placeholder="AP 热点 SSID" />
+          </label>
+          <label class="field">
+            <span>AP 密码 ([ESP106])</span>
+            <input id="esp-ap-pwd" type="password" placeholder="至少 8 位（可选）" />
+          </label>
+        </div>
+        <button id="esp-apply-ap-btn" type="button" class="btn btn-sm btn-ghost">切换为板载 AP 热点模式 ([ESP110]AP)</button>
+
+        <hr class="sep" />
+
         <div class="inline-row">
-          <input id="esp-bt-name" type="text" class="input-sm" value="Grbl_ESP32_Writer" placeholder="蓝牙广播名称" style="flex:1" />
+          <input id="esp-bt-name" type="text" class="input-sm" value="MakeDie_Write" aria-label="ESP32 蓝牙广播名称" placeholder="蓝牙广播名称" style="flex:1" />
           <button id="esp-apply-bt-btn" type="button" class="btn btn-sm btn-ghost">切换蓝牙模式 ([ESP140])</button>
         </div>
+        <div class="helper-text">注：顶部「蓝牙 BLE」直连支持 NUS / FFE0 / ISSC 低功耗蓝牙 UART；若固件开启经典蓝牙 SPP ([ESP110]BT)，系统配对后请在顶部选择「USB 串口」连接虚拟 COM 口。</div>
         <div id="esp-ip-result" class="helper-text mono"></div>
       </div>
     </div>
 
-    <div class="modal-body hidden" data-esp-panel="sd">
+    <div id="esp-panel-sd" class="modal-body hidden" role="tabpanel" aria-labelledby="esp-tab-sd" data-esp-panel="sd">
       <div class="inline-row">
         <button id="sd-check-btn" type="button" class="btn btn-sm btn-ghost">检测 SD 卡 ([ESP200])</button>
         <button id="sd-refresh-btn" type="button" class="btn btn-sm btn-ghost">刷新目录</button>
@@ -970,10 +1014,10 @@
   </dialog>
 
   <!-- 弹窗 3: G-code 检视与导出 -->
-  <dialog id="gcode-dialog" class="modal modal-wide">
+  <dialog id="gcode-dialog" class="modal modal-wide" aria-labelledby="gcode-dialog-title">
     <div class="modal-head">
-      <h2>G-code 预览与导出</h2>
-      <button id="gcode-close-btn" type="button" class="btn btn-icon">✕</button>
+      <h2 id="gcode-dialog-title">G-code 预览与导出</h2>
+      <button id="gcode-close-btn" type="button" class="btn btn-icon" data-i18n-aria="a11y.closeDialog" aria-label="关闭弹窗">✕</button>
     </div>
     <div class="modal-toolbar">
       <span id="gcode-meta" class="mono helper-text"></span>
@@ -990,17 +1034,17 @@
   </dialog>
 
   <!-- 弹窗 4: 个人连笔签名 / 单字手写录制器 -->
-  <dialog id="recorder-dialog" class="modal modal-wide">
+  <dialog id="recorder-dialog" class="modal modal-wide" aria-labelledby="recorder-dialog-title">
     <div class="modal-head">
-      <h2>个人笔迹录制器（连笔签名 &amp; 单字覆盖）</h2>
-      <button id="rec-close-btn" type="button" class="btn btn-icon">✕</button>
+      <h2 id="recorder-dialog-title">个人笔迹录制器（连笔签名 &amp; 单字覆盖）</h2>
+      <button id="rec-close-btn" type="button" class="btn btn-icon" data-i18n-aria="a11y.closeDialog" aria-label="关闭弹窗">✕</button>
     </div>
-    <div class="panel-tabs">
-      <button type="button" class="tab-btn active" data-rec-mode="signature">✍️ 连笔签名录制（推荐）</button>
-      <button type="button" class="tab-btn" data-rec-mode="char">🔤 单字笔迹覆盖</button>
+    <div class="panel-tabs" role="tablist" aria-label="录制模式切换">
+      <button id="rec-tab-signature" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="rec-panel-signature" tabindex="0" data-rec-mode="signature">✍️ 连笔签名录制（推荐）</button>
+      <button id="rec-tab-char" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="rec-panel-char" tabindex="-1" data-rec-mode="char">🔤 单字笔迹覆盖</button>
     </div>
 
-    <div class="modal-body" data-rec-panel="signature">
+    <div id="rec-panel-signature" class="modal-body" role="tabpanel" aria-labelledby="rec-tab-signature" data-rec-panel="signature">
       <div class="sig-rec-wrap">
         <div class="inline-row wrap-row">
           <label class="field" style="flex:1;min-width:180px">
@@ -1051,7 +1095,7 @@
       </div>
     </div>
 
-    <div class="modal-body hidden" data-rec-panel="char">
+    <div id="rec-panel-char" class="modal-body hidden" role="tabpanel" aria-labelledby="rec-tab-char" data-rec-panel="char">
       <div class="rec-layout">
         <div class="rec-pad-col">
           <canvas id="rec-pad" width="280" height="280" class="rec-pad"></canvas>
@@ -1081,9 +1125,9 @@
             <input id="rec-char-input" type="text" maxlength="2" class="input-sm" value="0" />
           </label>
 
-          <div class="panel-tabs" style="margin-top:8px">
-            <button type="button" class="tab-btn active" data-rec-group="digits">数字与日期</button>
-            <button type="button" class="tab-btn" data-rec-group="rmb">大写金额</button>
+          <div class="panel-tabs" role="tablist" aria-label="快捷字符组切换" style="margin-top:8px">
+            <button type="button" class="tab-btn active" role="tab" aria-selected="true" tabindex="0" data-rec-group="digits">数字与日期</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" tabindex="-1" data-rec-group="rmb">大写金额</button>
           </div>
           <div id="rec-chips" class="rec-chips"></div>
 
@@ -1101,21 +1145,21 @@
   </dialog>
 
   <!-- 弹窗 5: 字体库管理中心 -->
-  <dialog id="font-studio-dialog" class="modal modal-wide">
+  <dialog id="font-studio-dialog" class="modal modal-wide" aria-labelledby="fs-dialog-title">
     <div class="modal-head">
-      <h2>手写字体库中心（在线开源 / 本地目录离线 / GitHub 仓库）</h2>
-      <button id="fs-close-btn" type="button" class="btn btn-icon">✕</button>
+      <h2 id="fs-dialog-title">手写字体库中心（在线开源 / 本地目录离线 / GitHub 仓库）</h2>
+      <button id="fs-close-btn" type="button" class="btn btn-icon" data-i18n-aria="a11y.closeDialog" aria-label="关闭弹窗">✕</button>
     </div>
-    <div class="panel-tabs">
-      <button type="button" class="tab-btn active" data-fs-tab="all">🎨 全部字体预览</button>
-      <button type="button" class="tab-btn" data-fs-tab="local">📁 本地文件 / 文件夹离线导入</button>
-      <button type="button" class="tab-btn" data-fs-tab="github">🌐 GitHub Raw 与仓库扫描</button>
+    <div class="panel-tabs" role="tablist" aria-label="手写字体库管理标签">
+      <button id="fs-tab-all" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="fs-panel-all" tabindex="0" data-fs-tab="all">🎨 全部字体预览</button>
+      <button id="fs-tab-local" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="fs-panel-local" tabindex="-1" data-fs-tab="local">📁 本地文件 / 文件夹离线导入</button>
+      <button id="fs-tab-github" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="fs-panel-github" tabindex="-1" data-fs-tab="github">🌐 GitHub Raw 与仓库扫描</button>
     </div>
 
-    <div class="modal-scroll" data-fs-panel="all">
+    <div id="fs-panel-all" class="modal-scroll" role="tabpanel" aria-labelledby="fs-tab-all" data-fs-panel="all">
       <div class="fs-toolbar">
-        <input id="fs-search" type="search" class="input-sm" placeholder="搜索字体名称或风格..." />
-        <input id="fs-sample-input" type="text" class="input-sm" value="张三 · 签名笔迹测试 2026" placeholder="试写样张文字..." />
+        <input id="fs-search" type="search" class="input-sm" aria-label="搜索字体名称或风格" placeholder="搜索字体名称或风格..." />
+        <input id="fs-sample-input" type="text" class="input-sm" aria-label="试写样张文字" value="张三 · 签名笔迹测试 2026" placeholder="试写样张文字..." />
       </div>
       <div class="fs-filter-row">
         <button type="button" class="pill-btn active" data-fs-filter="all">全部字体</button>
@@ -1127,7 +1171,7 @@
       <div id="fs-card-grid" class="font-grid"></div>
     </div>
 
-    <div class="modal-body hidden" data-fs-panel="local">
+    <div id="fs-panel-local" class="modal-body hidden" role="tabpanel" aria-labelledby="fs-tab-local" data-fs-panel="local">
       <div id="fs-dropzone" class="dropzone">
         <div class="dropzone-title">将字体文件拖放到此处，或点击下方按钮选择文件 / 整个字体文件夹</div>
         <div class="dropzone-sub">纯浏览器本地解析并写入 IndexedDB，不上传、不入仓库、断网可用。支持 .gfont 单线笔顺字库 / .ttf / .otf / .woff / .woff2 / 单线 .svg / .json</div>
@@ -1147,7 +1191,7 @@
       <div id="fs-gfont-quick-bar" class="gfont-quick-bar hidden"></div>
     </div>
 
-    <div class="modal-scroll hidden" data-fs-panel="github">
+    <div id="fs-panel-github" class="modal-scroll hidden" role="tabpanel" aria-labelledby="fs-tab-github" data-fs-panel="github">
       <div class="card" style="margin-bottom:10px">
         <div class="card-head">
           <span class="card-title">方式 1：预置开源手写字体仓库（一键扫描清单 → 勾选导入）</span>
@@ -1216,10 +1260,10 @@
   </dialog>
 
   <!-- 弹窗 6: 签字人 KV 库与批量多签名生成器 -->
-  <dialog id="kv-studio-dialog" class="modal modal-wide">
+  <dialog id="kv-studio-dialog" class="modal modal-wide" aria-labelledby="kv-dialog-title">
     <div class="modal-head">
-      <h2>签字人 KV 映射库 &amp; A4 批量多签名放置</h2>
-      <button id="kv-close-btn" type="button" class="btn btn-icon">✕</button>
+      <h2 id="kv-dialog-title">签字人 KV 映射库 &amp; A4 批量多签名放置</h2>
+      <button id="kv-close-btn" type="button" class="btn btn-icon" data-i18n-aria="a11y.closeDialog" aria-label="关闭弹窗">✕</button>
     </div>
     <div class="modal-scroll">
       <div class="kv-studio-grid">
@@ -1237,8 +1281,8 @@
           </div>
 
           <div class="kv-add-bar">
-            <input id="kv-add-key" type="text" class="input-sm" placeholder="姓名如 陈晨" />
-            <select id="kv-add-font" class="select-sm"></select>
+            <input id="kv-add-key" type="text" class="input-sm" aria-label="新增签字人姓名" placeholder="姓名如 陈晨" />
+            <select id="kv-add-font" class="select-sm" aria-label="选择签字人绑定字体"></select>
             <button id="kv-add-btn" type="button" class="btn btn-xs btn-primary">+ 绑定</button>
           </div>
 
@@ -1290,10 +1334,10 @@
   </dialog>
 
   <!-- 弹窗 7: 批量多页套打数据表（场景 B） -->
-  <dialog id="batch-dialog" class="modal modal-wide">
+  <dialog id="batch-dialog" class="modal modal-wide" aria-labelledby="batch-dialog-title">
     <div class="modal-head">
-      <h2>批量多页签名与套打（单模板 + 多行数据 → 第 1~N 页）</h2>
-      <button id="batch-close-btn" type="button" class="btn btn-icon">✕</button>
+      <h2 id="batch-dialog-title">批量多页签名与套打（单模板 + 多行数据 → 第 1~N 页）</h2>
+      <button id="batch-close-btn" type="button" class="btn btn-icon" data-i18n-aria="a11y.closeDialog" aria-label="关闭弹窗">✕</button>
     </div>
     <div class="modal-scroll">
       <div class="card" style="margin-bottom:10px">
@@ -1330,7 +1374,7 @@
   </dialog>
 
   <!-- 弹窗 8: 逐页换纸连续书写引导 -->
-  <dialog id="paper-swap-dialog" class="modal">
+  <dialog id="paper-swap-dialog" class="modal" aria-labelledby="swap-dialog-title">
     <div class="modal-head">
       <h2 id="swap-dialog-title">第 1 页已完成，请更换第 2 页纸张</h2>
     </div>
@@ -1353,8 +1397,8 @@
   <div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop hidden" aria-hidden="true"></div>
 
   <!-- 手机端底部导航栏（大屏/平板自动隐藏） -->
-  <nav id="mobile-dock" class="mobile-dock" aria-label="移动端视图切换">
-    <button type="button" class="dock-btn active" data-mobile-view="canvas">
+  <nav id="mobile-dock" class="mobile-dock" data-i18n-aria="a11y.mobileDock" aria-label="移动端视图切换">
+    <button type="button" class="dock-btn active" aria-current="page" data-mobile-view="canvas">
       <span class="dock-ico" aria-hidden="true">🎨</span>
       <span data-i18n="dock.canvas">画布</span>
     </button>
@@ -1375,32 +1419,33 @@
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261208r10",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r10",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r10",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r10",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r10",
-      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261208r10",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r10",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r10",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r10",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r10",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r10",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r10",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r10",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261208r10",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r10",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r10",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r10",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r10",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r10",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r10",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r10",
-      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261208r10",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r10"
+      "./js/app.js": "./js/app.js?v=20261208r11",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r11",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r11",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r11",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r11",
+      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261208r11",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r11",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r11",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r11",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r11",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r11",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r11",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r11",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261208r11",
+      "./js/transport/bluetooth.js": "./js/transport/bluetooth.js?v=20261208r11",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r11",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r11",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r11",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r11",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r11",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r11",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r11",
+      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261208r11",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r11"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261208r10"></script>
+  <script type="module" src="./js/app.js?v=20261208r11"></script>
 </body>
 </html>

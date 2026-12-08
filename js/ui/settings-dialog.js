@@ -191,13 +191,18 @@ export class Esp32DialogController {
   _bind() {
     this.dialog.querySelector('#esp-close-btn').addEventListener('click', () => this.dialog.close());
 
-    // Tab 切换
+    // Tab 切换（同步 ARIA 选中态）
     const tabs = this.dialog.querySelectorAll('[data-esp-tab]');
     const panels = this.dialog.querySelectorAll('[data-esp-panel]');
     tabs.forEach((tab) => {
       tab.addEventListener('click', () => {
         const target = tab.dataset.espTab;
-        tabs.forEach((t) => t.classList.toggle('active', t === tab));
+        tabs.forEach((t) => {
+          const active = t === tab;
+          t.classList.toggle('active', active);
+          t.setAttribute('aria-selected', active ? 'true' : 'false');
+          t.tabIndex = active ? 0 : -1;
+        });
         panels.forEach((p) => p.classList.toggle('hidden', p.dataset.espPanel !== target));
       });
     });
@@ -257,6 +262,24 @@ export class Esp32DialogController {
       }
     });
 
+    // 应用 AP 热点模式
+    this.dialog.querySelector('#esp-apply-ap-btn')?.addEventListener('click', async () => {
+      if (!this.controller.isConnected) return this.onToast('设备未连接', 'warning');
+      const apSsid = this.dialog.querySelector('#esp-ap-ssid')?.value.trim();
+      const apPwd = this.dialog.querySelector('#esp-ap-pwd')?.value ?? '';
+      if (!apSsid) return this.onToast('请输入 AP 热点名称', 'warning');
+      try {
+        await this.controller.sendCommand(`[ESP105]${apSsid}`);
+        if (apPwd) await this.controller.sendCommand(`[ESP106]${apPwd}`);
+        const res = await this.controller.sendCommand('[ESP110]AP', { timeoutMs: 8000 });
+        await this.controller.sendCommand('[ESP115]ON');
+        this.dialog.querySelector('#esp-ip-result').textContent = [...res, 'AP IP 默认 192.168.0.1 / 192.168.4.1'].join(' | ');
+        this.onToast('AP 热点模式已启用', 'success');
+      } catch (err) {
+        this.onToast(err.message, 'error');
+      }
+    });
+
     // 应用蓝牙模式
     this.dialog.querySelector('#esp-apply-bt-btn').addEventListener('click', async () => {
       if (!this.controller.isConnected) return this.onToast('设备未连接', 'warning');
@@ -267,18 +290,26 @@ export class Esp32DialogController {
         const res = await this.controller.sendCommand('[ESP110]BT', { timeoutMs: 6000 });
         await this.controller.sendCommand('[ESP115]ON');
         this.dialog.querySelector('#esp-ip-result').textContent = res.join(' | ');
-        this.onToast('蓝牙模式已开启', 'success');
+        this.onToast('ESP32 蓝牙模式已开启', 'success');
       } catch (err) {
         this.onToast(err.message, 'error');
       }
     });
 
-    // 查询当前 IP
+    // 查询当前 IP 并支持一键填入顶部 Wi-Fi Host
     this.dialog.querySelector('#esp-query-ip-btn').addEventListener('click', async () => {
       if (!this.controller.isConnected) return this.onToast('设备未连接', 'warning');
       try {
         const res = await this.controller.sendCommand('[ESP111]');
-        this.dialog.querySelector('#esp-ip-result').textContent = res.join(' ') || '无返回';
+        const joined = res.join(' ') || '无返回';
+        this.dialog.querySelector('#esp-ip-result').textContent = joined;
+        const m = joined.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+        const hostEl = document.getElementById('wifi-host');
+        if (m && hostEl) {
+          hostEl.value = m[1];
+          hostEl.dispatchEvent(new Event('input', { bubbles: true }));
+          this.onToast(`已识别并填入 IP：${m[1]}`, 'success');
+        }
       } catch (err) {
         this.onToast(err.message, 'error');
       }
@@ -307,9 +338,9 @@ export class Esp32DialogController {
       const { text, pageIndex } = this.getCurrentGcode();
       const fileName = `page_${pageIndex + 1}.gcode`;
       try {
-        await wifi.uploadSdFile('/chixie_task/', fileName, text);
-        this.onToast(`已上传 /chixie_task/${fileName} 到 SD 卡`, 'success');
-        this.sdPath = '/chixie_task';
+        await wifi.uploadSdFile('/makedie_task/', fileName, text);
+        this.onToast(`已上传 /makedie_task/${fileName} 到 SD 卡`, 'success');
+        this.sdPath = '/makedie_task';
         await this.refreshSdList();
       } catch (err) {
         this.onToast(err.message, 'error');

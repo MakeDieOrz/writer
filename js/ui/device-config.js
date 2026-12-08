@@ -62,6 +62,8 @@ export const DEVICE_PRESETS = {
     wifiHost: '192.168.1.100',
     wifiHttpPort: 80,
     wifiWsPort: 81,
+    bluetoothProfile: 'auto',
+    bluetoothMtu: 20,
     penType: 'stepper',
     penUp: 0,
     penDown: -2.0,
@@ -100,6 +102,8 @@ export const DEVICE_PRESETS = {
     wifiHost: '192.168.1.100',
     wifiHttpPort: 80,
     wifiWsPort: 81,
+    bluetoothProfile: 'auto',
+    bluetoothMtu: 20,
     penType: 'servo',
     penUp: 0,
     penDown: 255,
@@ -123,44 +127,6 @@ export const DEVICE_PRESETS = {
     pageXSign: 1,
     pageYAxis: 'Y',
     pageYSign: -1,
-    originCorner: 'top-left',
-    flip180: false,
-    offsetX: 0,
-    offsetY: 0,
-    autoSetOrigin: false,
-    writeDonePos: 'origin',
-    customEndGcode: '',
-  },
-  chixie_esp32_compat: {
-    presetName: '炽写 ESP32 兼容预设',
-    baudRate: 115200,
-    sendMode: 'buffered',
-    wifiHost: '192.168.1.100',
-    wifiHttpPort: 80,
-    wifiWsPort: 81,
-    penType: 'stepper',
-    penUp: 0,
-    penDown: -3.0,
-    penSpeed: 7000,
-    pauseTime: 0,
-    customPenUp: 'G1 G90 Z0 F7000',
-    customPenDown: 'G1 G90 Z-3 F7000',
-    speedProfile: 'standard',
-    writeSpeed: 8000,
-    travelSpeed: 9000,
-    simplifyToleranceMm: 0.1,
-    connectGapMm: 0.5,
-    compactGcode: true,
-    pauseOnPenUp: false,
-    optimizeBoxOrder: true,
-    rapidMode: 'G0',
-    jogStepMm: 10,
-    jogFeed: 5000,
-    directionPreset: 'vertical_flipped',
-    pageXAxis: 'X',
-    pageXSign: -1,
-    pageYAxis: 'Y',
-    pageYSign: 1,
     originCorner: 'top-left',
     flip180: false,
     offsetX: 0,
@@ -224,9 +190,9 @@ export const DEFAULT_BG_CONFIG = {
 };
 
 export const SAMPLE_TEXT = `山高水长，笔墨随心。
-这是一套运行在纯 Web 浏览器中的 Grbl_ESP32 写字机控制软件，支持 USB 串口直连、Wi-Fi 扩展控制与物理巡边预览。
+欢迎使用 MakeDie Write 纯 Web 浏览器 Grbl_ESP32 写字机控制软件，支持 USB 串口、Wi-Fi、蓝牙 BLE 与物理巡边预览。
 
-Hello Grbl_ESP32! Ready to write on A4 paper.`;
+Hello MakeDie Write! Ready to write on A4 paper.`;
 
 function migrateLegacyDefaultFontId(layout) {
   if (layout.defaultFontId) return layout.defaultFontId;
@@ -321,6 +287,11 @@ export function loadAppState() {
         // ignore
       }
 
+      const safePresetKey =
+        parsed.devicePresetKey && DEVICE_PRESETS[parsed.devicePresetKey]
+          ? parsed.devicePresetKey
+          : 'grbl_esp32_stepper';
+
       return {
         stateVersion: STATE_VERSION,
         theme: storedMode,
@@ -330,7 +301,7 @@ export function loadAppState() {
             ? parsed.signerBindings.map((b) => ({ offsetXMm: 0, offsetYMm: 0, ...b }))
             : DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
         background: { ...DEFAULT_BG_CONFIG, ...(parsed.background || {}) },
-        devicePresetKey: parsed.devicePresetKey || 'grbl_esp32_stepper',
+        devicePresetKey: safePresetKey,
         device: sanitizedDevice,
         layout,
         batchMode: parsed.batchMode || { enabled: false, rawText: '', columns: [], rows: [] },

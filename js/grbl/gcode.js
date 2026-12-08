@@ -17,7 +17,7 @@ export function formatNum(n, digits = 3) {
 }
 
 /**
- * 预校验单条 GRBL G-code，拦截 NaN / Inf / 科学计数法 / 畸形参数（参考 ChiXie 3.0.407）。
+ * 预校验单条 GRBL G-code，拦截 NaN / Inf / 科学计数法 / 畸形参数。
  */
 export function validateGcodeLine(line) {
   const raw = String(line ?? '').trim();
@@ -66,7 +66,7 @@ export function validateGcodeLines(lines) {
 }
 
 /**
- * 常用机器方向预设（参考 ChiXie AxisMapping）。
+ * 常用机器方向预设（XY 极性与象限映射）。
  */
 export const DIRECTION_PRESETS = {
   vertical_down_neg: {
