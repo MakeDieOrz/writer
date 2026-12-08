@@ -312,9 +312,18 @@ export function loadAppState() {
         ...(parsed.device || {}),
       });
 
+      let storedMode = 'auto';
+      try {
+        const m = localStorage.getItem('grbl_writer_theme_mode_v1');
+        if (m === 'light' || m === 'dark' || m === 'auto') storedMode = m;
+        else if (parsed.theme === 'dark') storedMode = 'dark';
+      } catch {
+        // ignore
+      }
+
       return {
         stateVersion: STATE_VERSION,
-        theme: parsed.theme || 'light',
+        theme: storedMode,
         elements,
         signerBindings:
           Array.isArray(parsed.signerBindings)
@@ -331,14 +340,18 @@ export function loadAppState() {
   } catch {
     // ignore corrupted local storage
   }
+  const hasSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
   return {
     stateVersion: STATE_VERSION,
-    theme: 'light',
+    theme: 'auto',
     elements: [createFullPageTextBox(SAMPLE_TEXT)],
     signerBindings: DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
     background: { ...DEFAULT_BG_CONFIG },
     devicePresetKey: 'grbl_esp32_stepper',
-    device: { ...DEVICE_PRESETS.grbl_esp32_stepper },
+    device: {
+      ...DEVICE_PRESETS.grbl_esp32_stepper,
+      transportMode: hasSerial ? 'serial' : 'wifi',
+    },
     layout: { ...DEFAULT_LAYOUT_CONFIG },
     batchMode: { enabled: false, rawText: '', columns: [], rows: [] },
     showTravelPaths: true,
@@ -351,7 +364,6 @@ export function saveAppState(state) {
       STORAGE_KEY,
       JSON.stringify({
         stateVersion: STATE_VERSION,
-        theme: state.theme,
         elements: state.elements,
         signerBindings: state.signerBindings,
         background: state.background,

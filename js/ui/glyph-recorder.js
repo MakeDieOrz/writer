@@ -64,7 +64,8 @@ export class GlyphRecorderDialog {
     };
 
     canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
       drawing = true;
       activeStroke = [toLocal(e)];
       getStrokes().push(activeStroke);
@@ -626,6 +627,11 @@ export class GlyphRecorderDialog {
     const spanX = Number.isFinite(minX) ? Math.max(0.28, maxX - minX + 0.16) : 0.9;
     const width = Math.min(1.05, Math.max(0.36, spanX));
     return { width, strokes };
+  }
+
+  refreshTheme() {
+    this._renderSigPad();
+    this._renderPad();
   }
 
   _renderPad() {

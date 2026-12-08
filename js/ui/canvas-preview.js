@@ -44,8 +44,11 @@ export class CanvasPreview {
     this._totalDrawLen = 0;
     this.machineHead = null;
 
-    // 指针拖拽状态
+    // 指针拖拽状态（兼容桌面鼠标 + iPhone/iPad/Android 双指捏合缩放 & 平移）
     this._interaction = null; // { mode: 'pan'|'move-box'|'resize-e'|'resize-s'|'resize-se', ... }
+    this._activePointers = new Map();
+    this._pinch = null;
+    this._lastTap = { ts: 0, x: 0, y: 0, boxId: null };
     this._spaceDown = false;
     this._snapLines = [];
     this._dropGhost = null;
@@ -76,7 +79,28 @@ export class CanvasPreview {
     );
 
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 && e.button !== 1) return;
+      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
+
+      this._activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+
+      // 触屏双指捏合缩放 + 平移
+      if (this._activePointers.size === 2) {
+        const pts = Array.from(this._activePointers.values());
+        this._interaction = null;
+        this._snapLines = [];
+        this._pinch = {
+          dist: Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+          midX: (pts[0].x + pts[1].x) * 0.5,
+          midY: (pts[0].y + pts[1].y) * 0.5,
+        };
+        return;
+      }
+
       const rect = this.canvas.getBoundingClientRect();
       const cx = e.clientX - rect.left;
       const cy = e.clientY - rect.top;
@@ -85,8 +109,9 @@ export class CanvasPreview {
 
       // 中键或按住 Space 强制平移画布
       if (e.button !== 1 && !this._spaceDown && this._isFreeformActive()) {
-        // 1. 先命中当前选中框的缩放手柄
-        const handleHit = this._hitTestHandles(cx, cy);
+        // 1. 先命中当前选中框的缩放手柄（触屏扩大热区至 18px）
+        const hitRadius = e.pointerType === 'touch' ? 18 : 9;
+        const handleHit = this._hitTestHandles(cx, cy, hitRadius);
         if (handleHit) {
           const box = this._findBox(this.selectedBoxId);
           if (box && !box.locked) {
@@ -100,7 +125,6 @@ export class CanvasPreview {
               curW: box.widthMm,
               curH: box.heightMm,
             };
-            this.canvas.setPointerCapture(e.pointerId);
             return;
           }
         }
@@ -108,6 +132,24 @@ export class CanvasPreview {
         // 2. 再命中文本框本身（逆序命中顶层）
         const hitBox = this._hitTestBoxes(mmX, mmY);
         if (hitBox) {
+          const now = Date.now();
+          if (
+            e.pointerType === 'touch' &&
+            this._lastTap.boxId === hitBox.id &&
+            now - this._lastTap.ts < 340 &&
+            Math.hypot(cx - this._lastTap.x, cy - this._lastTap.y) < 26
+          ) {
+            this._lastTap = { ts: 0, x: 0, y: 0, boxId: null };
+            this._interaction = null;
+            this.selectedBoxId = hitBox.id;
+            this.callbacks.onEditBox?.(hitBox.id);
+            this.render();
+            return;
+          }
+          if (e.pointerType === 'touch') {
+            this._lastTap = { ts: now, x: cx, y: cy, boxId: hitBox.id };
+          }
+
           this.selectedBoxId = hitBox.id;
           this.callbacks.onSelectBox?.(hitBox.id);
           if (!hitBox.locked) {
@@ -125,7 +167,6 @@ export class CanvasPreview {
             };
             this.canvas.style.cursor = 'move';
           }
-          this.canvas.setPointerCapture(e.pointerId);
           this.render();
           return;
         }
@@ -144,12 +185,32 @@ export class CanvasPreview {
         panX: this.panX,
         panY: this.panY,
       };
-      this.canvas.setPointerCapture(e.pointerId);
       this.canvas.style.cursor = 'grabbing';
       this.render();
     });
 
     this.canvas.addEventListener('pointermove', (e) => {
+      if (this._activePointers.has(e.pointerId)) {
+        this._activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+      }
+      if (this._activePointers.size === 2 && this._pinch) {
+        const pts = Array.from(this._activePointers.values());
+        const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const midX = (pts[0].x + pts[1].x) * 0.5;
+        const midY = (pts[0].y + pts[1].y) * 0.5;
+        const rect = this.canvas.getBoundingClientRect();
+        this.panX += midX - this._pinch.midX;
+        this.panY += midY - this._pinch.midY;
+        const ratio = dist / this._pinch.dist;
+        if (Math.abs(ratio - 1) > 0.005) {
+          this.zoomAt(midX - rect.left, midY - rect.top, ratio);
+        } else {
+          this.render();
+        }
+        this._pinch = { dist, midX, midY };
+        return;
+      }
+
       const rect = this.canvas.getBoundingClientRect();
       const cx = e.clientX - rect.left;
       const cy = e.clientY - rect.top;
@@ -223,6 +284,10 @@ export class CanvasPreview {
     });
 
     const endDrag = (e) => {
+      this._activePointers.delete(e.pointerId);
+      if (this._activePointers.size < 2) {
+        this._pinch = null;
+      }
       if (!this._interaction) return;
       const it = this._interaction;
       this._interaction = null;
@@ -400,14 +465,14 @@ export class CanvasPreview {
     return null;
   }
 
-  _hitTestHandles(cx, cy) {
+  _hitTestHandles(cx, cy, radius = 9) {
     const box = this._findBox(this.selectedBoxId);
     if (!box || box.locked || box.visible === false) return null;
     const x2 = this.panX + (box.xMm + box.widthMm) * this.scale;
     const y2 = this.panY + (box.yMm + box.heightMm) * this.scale;
     const midX = this.panX + (box.xMm + box.widthMm / 2) * this.scale;
     const midY = this.panY + (box.yMm + box.heightMm / 2) * this.scale;
-    const R = 9;
+    const R = radius;
 
     if (Math.abs(cx - x2) <= R && Math.abs(cy - y2) <= R) return 'resize-se';
     if (Math.abs(cx - x2) <= R && Math.abs(cy - midY) <= R) return 'resize-e';
@@ -440,15 +505,22 @@ export class CanvasPreview {
   }
 
   _observeResize() {
-    this._ro = new ResizeObserver(() => {
+    let lastW = 0;
+    const syncSize = () => {
+      const parent = this.canvas.parentElement;
+      const curW = parent ? Math.floor(parent.getBoundingClientRect().width) : 0;
+      const widthChangedSignificantly = lastW > 0 && curW > 0 && Math.abs(curW - lastW) > 120;
+      if (curW > 0) lastW = curW;
       this._resizeCanvas();
-      if (this._needsInitialFit && this.page) {
+      if ((this._needsInitialFit || widthChangedSignificantly) && this.page && curW > 0) {
         this.fitToView();
         this._needsInitialFit = false;
       } else {
         this.render();
       }
-    });
+    };
+    this._resize = syncSize;
+    this._ro = new ResizeObserver(syncSize);
     this._ro.observe(this.canvas.parentElement || this.canvas);
   }
 

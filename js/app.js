@@ -48,9 +48,24 @@ import {
 } from './ui/settings-dialog.js';
 import { FontStudioDialog } from './ui/font-studio.js';
 import { GlyphRecorderDialog } from './ui/glyph-recorder.js';
+import {
+  applyI18nToDom,
+  applyThemeMode,
+  cycleThemeMode,
+  detectPlatform,
+  getLocale,
+  initLocale,
+  resolveEffectiveTheme,
+  setLocale,
+  t,
+  watchSystemTheme,
+} from './ui/i18n.js';
 
+const platform = detectPlatform();
+initLocale();
 const state = loadAppState();
-document.documentElement.dataset.theme = state.theme;
+applyThemeMode(state.theme || 'auto', { persist: state.theme === 'dark' || state.theme === 'light' });
+applyI18nToDom();
 
 const controller = new GrblController();
 const serialTransport = new WebSerialTransport();
@@ -942,14 +957,66 @@ function renderPageOutline() {
   }
 }
 
+function syncThemeButton() {
+  const mode = state.theme || 'auto';
+  const eff = resolveEffectiveTheme(mode);
+  const btn = $('theme-toggle-btn');
+  if (!btn) return;
+  btn.textContent = mode === 'auto' ? '🌗' : eff === 'dark' ? '🌙' : '☀️';
+  const effLabel = eff === 'dark' ? t('theme.effDark') : t('theme.effLight');
+  const title =
+    mode === 'auto'
+      ? t('theme.auto', { eff: effLabel })
+      : eff === 'dark'
+        ? t('theme.dark')
+        : t('theme.light');
+  btn.setAttribute('title', title);
+  btn.setAttribute('aria-label', title);
+}
+
+function syncLangButton() {
+  const btn = $('lang-toggle-btn');
+  if (!btn) return;
+  btn.textContent = getLocale() === 'en' ? '中' : 'EN';
+  const serialOpt = $('transport-mode')?.querySelector('option[value="serial"]');
+  if (serialOpt && !platform.hasWebSerial) {
+    serialOpt.textContent = t('transport.serialUnsupported');
+  }
+}
+
+function setLeftDrawerOpen(open) {
+  document.body.dataset.leftDrawer = open ? 'open' : 'closed';
+  $('mobile-drawer-backdrop')?.classList.toggle('hidden', !open);
+}
+
+function setMobileView(view) {
+  const safeView = ['canvas', 'palette', 'inspector', 'machine'].includes(view) ? view : 'canvas';
+  document.body.dataset.mobileView = safeView;
+  setLeftDrawerOpen(false);
+  document.querySelectorAll('#mobile-dock [data-mobile-view]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mobileView === safeView);
+  });
+  if (safeView === 'inspector') {
+    switchRightTab('inspector');
+  } else if (safeView === 'machine') {
+    switchRightTab('machine');
+  } else if (safeView === 'canvas') {
+    requestAnimationFrame(() => {
+      preview._resize?.();
+      preview.render();
+    });
+  }
+}
+
 // ---- 同步控件与 state ----
 function syncControlsFromState() {
   const d = state.device;
   const l = state.layout;
   const bg = state.background;
 
-  $('theme-toggle-btn').textContent = state.theme === 'dark' ? '☀️' : '🌙';
-  $('transport-mode').value = d.transportMode || 'serial';
+  syncThemeButton();
+  syncLangButton();
+  $('transport-mode').value = d.transportMode || (platform.hasWebSerial ? 'serial' : 'wifi');
   $('baud-rate').value = String(d.baudRate || 115200);
   $('wifi-host').value = d.wifiHost || '192.168.1.100';
   $('wifi-ws-port').value = String(d.wifiWsPort || 81);
@@ -1285,6 +1352,8 @@ document.querySelectorAll('.palette-item[data-comp-kind]').forEach((item) => {
     e.dataTransfer.effectAllowed = 'copy';
   });
   item.addEventListener('click', () => {
+    setLeftDrawerOpen(false);
+    if (window.innerWidth <= 768) setMobileView('canvas');
     if (kind === 'svg') {
       pendingSvgDropCoords = null;
       $('import-svg-input').click();
@@ -1295,6 +1364,8 @@ document.querySelectorAll('.palette-item[data-comp-kind]').forEach((item) => {
 });
 
 $('preset-fullpage-btn').addEventListener('click', () => {
+  setLeftDrawerOpen(false);
+  if (window.innerWidth <= 768) setMobileView('canvas');
   closeInlineEditor();
   importedGcodePage = null;
   state.layout.paperPreset = 'A4';
@@ -2253,13 +2324,41 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// ---- 主题与顶部弹窗按钮 ----
+// ---- 主题、语言切换与多端视图切换 ----
 $('theme-toggle-btn').addEventListener('click', () => {
-  state.theme = state.theme === 'dark' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = state.theme;
-  $('theme-toggle-btn').textContent = state.theme === 'dark' ? '☀️' : '🌙';
+  state.theme = cycleThemeMode(state.theme || 'auto');
+  applyThemeMode(state.theme, { persist: true });
+  syncThemeButton();
   saveAppState(state);
   preview.render();
+  recorderDialog.refreshTheme();
+});
+
+$('lang-toggle-btn').addEventListener('click', () => {
+  const next = getLocale() === 'en' ? 'zh-CN' : 'en';
+  setLocale(next);
+  syncControlsFromState();
+  syncRightInspector();
+  refreshAllFontSelects();
+  showToast(t('lang.switched'), 'info');
+});
+
+watchSystemTheme((res) => {
+  if (res?.mode) state.theme = res.mode;
+  syncThemeButton();
+  preview.render();
+  recorderDialog.refreshTheme();
+});
+
+$('mobile-left-btn')?.addEventListener('click', () => {
+  const isOpen = document.body.dataset.leftDrawer === 'open';
+  setLeftDrawerOpen(!isOpen);
+});
+
+$('mobile-drawer-backdrop')?.addEventListener('click', () => setLeftDrawerOpen(false));
+
+document.querySelectorAll('#mobile-dock [data-mobile-view]').forEach((btn) => {
+  btn.addEventListener('click', () => setMobileView(btn.dataset.mobileView));
 });
 
 $('open-fw-btn').addEventListener('click', () => fwDialog.open());
