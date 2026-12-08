@@ -126,11 +126,6 @@ export class FontStudioDialog {
       this.callbacks.onToast?.(`成功离线导入 ${res.imported.length} 款字体`, 'success');
     };
 
-    this.dialog.querySelector('#fs-gfont-files-input')?.addEventListener('change', (e) => {
-      handleLocalFiles(e.target.files);
-      e.target.value = '';
-    });
-
     this.dialog.querySelector('#fs-local-files-input').addEventListener('change', (e) => {
       handleLocalFiles(e.target.files);
       e.target.value = '';

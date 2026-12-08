@@ -9,7 +9,7 @@
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EG%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261208r7" />
+  <link rel="stylesheet" href="./css/style.css?v=20261208r8" />
 </head>
 <body>
   <!-- 顶部主控制栏 -->
@@ -129,10 +129,6 @@
               <span>📚 手写字体库</span>
               <span id="font-count-badge" class="pill-count">17</span>
             </button>
-            <label class="btn btn-sm btn-ghost file-btn preset-btn" title="纯浏览器离线解析 .gfont 单线笔顺字库并立即启用">
-              <span>✒️ 离线导入 .gfont</span>
-              <input id="quick-import-gfont-input" type="file" accept=".gfont" multiple hidden />
-            </label>
             <button id="open-recorder-btn" type="button" class="btn btn-sm btn-ghost preset-btn">✍️ 录制连笔签名</button>
             <button id="open-batch-dialog-btn" type="button" class="btn btn-sm btn-ghost preset-btn">
               <span>📑 批量多页套打</span>
@@ -1080,11 +1076,7 @@
         <div class="dropzone-sub">纯浏览器本地解析并写入 IndexedDB，不上传、不入仓库、断网可用。支持 .gfont 单线笔顺字库 / .ttf / .otf / .woff / .woff2 / 单线 .svg / .json</div>
         <div class="inline-row wrap-row" style="justify-content:center;margin-top:8px">
           <label class="btn btn-sm btn-primary file-btn">
-            ✒️ 导入 .gfont 单线字库
-            <input id="fs-gfont-files-input" type="file" accept=".gfont" multiple hidden />
-          </label>
-          <label class="btn btn-sm btn-ghost file-btn">
-            选择字体文件 (.gfont/.ttf/.svg/.json)
+            选择单个 / 多个字体文件
             <input id="fs-local-files-input" type="file" accept=".gfont,.ttf,.otf,.woff,.woff2,.svg,.json" multiple hidden />
           </label>
           <label class="btn btn-sm btn-ghost file-btn">
@@ -1304,31 +1296,31 @@
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261208r7",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r7",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r7",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r7",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r7",
-      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261208r7",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r7",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r7",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r7",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r7",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r7",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r7",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r7",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261208r7",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r7",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r7",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r7",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r7",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r7",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r7",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r7",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r7"
+      "./js/app.js": "./js/app.js?v=20261208r8",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r8",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r8",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r8",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r8",
+      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261208r8",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r8",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r8",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r8",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r8",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r8",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r8",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r8",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261208r8",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r8",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r8",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r8",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r8",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r8",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r8",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r8",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r8"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261208r7"></script>
+  <script type="module" src="./js/app.js?v=20261208r8"></script>
 </body>
 </html>

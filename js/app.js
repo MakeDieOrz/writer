@@ -1387,12 +1387,6 @@ async function importAndActivateGfontFiles(fileList) {
   showToast(`已离线解析「${first.name}」(${first.glyphCount || 0} 字，保留原笔顺) 并立即启用`, 'success');
 }
 
-$('quick-import-gfont-input')?.addEventListener('change', async (e) => {
-  const files = e.target.files;
-  await importAndActivateGfontFiles(files);
-  e.target.value = '';
-});
-
 $('open-kv-studio-btn').addEventListener('click', () => {
   refreshAllFontSelects();
   kvStudioDialog.showModal();
