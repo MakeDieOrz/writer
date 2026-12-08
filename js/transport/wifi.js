@@ -34,12 +34,58 @@ export class WifiEsp32Transport extends BaseTransport {
     return { host, httpPort: Math.max(1, Math.min(65535, port)) };
   }
 
+  static resolveAddressSpace(host) {
+    const clean = String(host || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '');
+    if (!clean) return null;
+    if (clean === 'localhost' || clean === '::1' || /^127\./.test(clean)) {
+      return 'loopback';
+    }
+    if (
+      /^10\./.test(clean) ||
+      /^192\.168\./.test(clean) ||
+      /^169\.254\./.test(clean) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(clean) ||
+      /^(fe80:|fc|fd)/i.test(clean) ||
+      /\.(local|lan|home|internal)$/i.test(clean) ||
+      !clean.includes('.')
+    ) {
+      return 'local';
+    }
+    return null;
+  }
+
+  static async queryLocalNetworkPermission(addressSpace = 'local') {
+    if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
+      return 'unsupported';
+    }
+    const candidates =
+      addressSpace === 'loopback'
+        ? ['loopback-network', 'local-network-access', 'local-network']
+        : ['local-network', 'local-network-access'];
+    for (const name of candidates) {
+      try {
+        const status = await navigator.permissions.query({ name });
+        if (status?.state) return status.state;
+      } catch {
+        // 浏览器尚未支持该 PermissionDescriptor 名称，尝试下一个
+      }
+    }
+    return 'unsupported';
+  }
+
   static isMixedContentBlocked(host) {
     if (typeof window === 'undefined') return false;
     const isHttps = window.location?.protocol === 'https:';
     if (!isHttps) return false;
     const clean = String(host || '').trim().toLowerCase();
     return clean !== 'localhost' && clean !== '127.0.0.1';
+  }
+
+  get targetAddressSpace() {
+    return WifiEsp32Transport.resolveAddressSpace(this.host);
   }
 
   get wsConnected() {
@@ -62,8 +108,18 @@ export class WifiEsp32Transport extends BaseTransport {
       httpBase: this.httpBase,
       wsUrl: this.wsUrl,
       wsConnected: this.wsConnected,
+      targetAddressSpace: this.targetAddressSpace,
       channelMode: this.wsConnected ? 'ws+http' : 'http-only',
     };
+  }
+
+  _fetchWithAddressSpace(url, init = {}) {
+    const reqInit = { ...init };
+    const addrSpace = this.targetAddressSpace;
+    if (addrSpace && !reqInit.targetAddressSpace) {
+      reqInit.targetAddressSpace = addrSpace;
+    }
+    return fetch(url, reqInit);
   }
 
   async connect(options = {}) {
@@ -71,11 +127,6 @@ export class WifiEsp32Transport extends BaseTransport {
     const host = parsed.host;
     if (!host) {
       throw new Error('请输入 ESP32 控制板的局域网 IP 或主机名（如 192.168.4.1 或 grblesp.local）');
-    }
-    if (WifiEsp32Transport.isMixedContentBlocked(host)) {
-      throw new Error(
-        '当前页面为 HTTPS 安全上下文，浏览器默认拦截局域网明文 HTTP/WS。请在站点设置允许“不安全内容”，或用本地 http://localhost，或改用 USB 串口 / 蓝牙 BLE。'
-      );
     }
 
     if (this.connected) {
@@ -89,8 +140,29 @@ export class WifiEsp32Transport extends BaseTransport {
     this._wsRetryCount = 0;
     this._lineBuffer = '';
 
-    // 1. 探测 HTTP /command 端点
-    const probeResp = await this._fetchCommand('?', 3500);
+    // 1. 主动发起 HTTP /command 探测：在 HTTPS 下携带 targetAddressSpace='local'/'loopback'
+    //    可直接触发 Chrome/Edge 的“本地网络访问”权限弹窗并自动豁免局域网 HTTP 混合内容拦截
+    let probeResp;
+    try {
+      probeResp = await this._fetchCommand('?', 15000);
+    } catch (err) {
+      const perm = await WifiEsp32Transport.queryLocalNetworkPermission(this.targetAddressSpace);
+      if (perm === 'denied') {
+        throw new Error(
+          '浏览器已拒绝“本地网络访问”权限。请在地址栏左侧网站设置中重新开启“本地网络访问”，然后重试连接。'
+        );
+      }
+      if (err?.name === 'AbortError') {
+        throw new Error(`连接 ${this.httpBase} 超时（请确认控制板 Wi-Fi 在同一局域网，或已确认浏览器的本地网络权限弹窗）`);
+      }
+      if (typeof window !== 'undefined' && window.location?.protocol === 'https:') {
+        throw new Error(
+          `HTTPS 下连接 ${this.httpBase} 被拦截或失败：请在浏览器弹窗中允许“本地网络访问”；老版本 Chrome 可在网站设置允许“不安全内容”，Safari / iOS 请改用本地 http:// 服务访问；同时确认板卡可达并支持 CORS。`
+        );
+      }
+      throw new Error(`连接 ${this.httpBase} 失败：${err?.message || '请检查 IP / 端口与局域网连通性'}`);
+    }
+
     if (probeResp) {
       for (const line of probeResp) {
         this.emitLine(line);
@@ -189,7 +261,7 @@ export class WifiEsp32Transport extends BaseTransport {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const url = `${this.httpBase}/command?commandText=${encodeURIComponent(cmdText)}&PAGEID=0`;
-      const res = await fetch(url, { signal: controller.signal });
+      const res = await this._fetchWithAddressSpace(url, { signal: controller.signal });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} ${res.statusText}`);
       }
@@ -260,7 +332,7 @@ export class WifiEsp32Transport extends BaseTransport {
       if (b === 0x18) {
         // ESP3D 软复位约定传 %18
         const url = `${this.httpBase}/command?commandText=%18&PAGEID=0`;
-        await fetch(url);
+        await this._fetchWithAddressSpace(url);
         return;
       }
     }
@@ -275,7 +347,7 @@ export class WifiEsp32Transport extends BaseTransport {
   async listSdFiles(dirPath = '/') {
     if (!this.connected) throw new Error('Wi-Fi 未连接');
     const url = `${this.httpBase}/upload?path=${encodeURIComponent(dirPath)}&PAGEID=0`;
-    const res = await fetch(url);
+    const res = await this._fetchWithAddressSpace(url);
     if (!res.ok) throw new Error(`读取 SD 卡目录失败 (HTTP ${res.status})`);
     return res.json();
   }
@@ -283,7 +355,7 @@ export class WifiEsp32Transport extends BaseTransport {
   async createSdDir(dirPath, folderName) {
     if (!this.connected) throw new Error('Wi-Fi 未连接');
     const url = `${this.httpBase}/upload?path=${encodeURIComponent(dirPath)}&action=createdir&filename=${encodeURIComponent(folderName)}&PAGEID=0`;
-    const res = await fetch(url);
+    const res = await this._fetchWithAddressSpace(url);
     if (!res.ok) throw new Error(`创建文件夹失败 (HTTP ${res.status})`);
     return res.json();
   }
@@ -292,7 +364,7 @@ export class WifiEsp32Transport extends BaseTransport {
     if (!this.connected) throw new Error('Wi-Fi 未连接');
     const action = isDir ? 'deletedir' : 'delete';
     const url = `${this.httpBase}/upload?path=${encodeURIComponent(dirPath)}&action=${action}&filename=${encodeURIComponent(filename)}&PAGEID=0`;
-    const res = await fetch(url);
+    const res = await this._fetchWithAddressSpace(url);
     if (!res.ok) throw new Error(`删除失败 (HTTP ${res.status})`);
     return res.json();
   }
@@ -305,7 +377,7 @@ export class WifiEsp32Transport extends BaseTransport {
     const blob = new Blob([gcodeText], { type: 'text/plain' });
     form.append('myfile[]', blob, filename);
 
-    const res = await fetch(`${this.httpBase}/upload`, {
+    const res = await this._fetchWithAddressSpace(`${this.httpBase}/upload`, {
       method: 'POST',
       body: form,
     });
