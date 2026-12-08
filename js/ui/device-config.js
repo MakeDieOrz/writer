@@ -243,6 +243,11 @@ export function loadAppState() {
         elements = [createFullPageTextBox('')];
       }
 
+      const sanitizedDevice = sanitizeDeviceAxes({
+        ...DEVICE_PRESETS.grbl_esp32_stepper,
+        ...(parsed.device || {}),
+      });
+
       return {
         stateVersion: STATE_VERSION,
         theme: parsed.theme || 'light',
@@ -253,7 +258,7 @@ export function loadAppState() {
             : DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
         background: { ...DEFAULT_BG_CONFIG, ...(parsed.background || {}) },
         devicePresetKey: parsed.devicePresetKey || 'grbl_esp32_stepper',
-        device: { ...DEVICE_PRESETS.grbl_esp32_stepper, ...(parsed.device || {}) },
+        device: sanitizedDevice,
         layout,
         showTravelPaths: parsed.showTravelPaths !== false,
       };
@@ -295,7 +300,44 @@ export function saveAppState(state) {
   }
 }
 
+export function detectDirectionPreset(deviceConfig) {
+  if (!deviceConfig) return 'vertical_down_neg';
+  const xAxis = String(deviceConfig.pageXAxis || 'X').toUpperCase();
+  const xSign = Number(deviceConfig.pageXSign ?? 1) < 0 ? -1 : 1;
+  const yAxis = String(deviceConfig.pageYAxis || 'Y').toUpperCase();
+  const ySign = Number(deviceConfig.pageYSign ?? -1) < 0 ? -1 : 1;
+  for (const [key, preset] of Object.entries(DIRECTION_PRESETS)) {
+    if (
+      preset.pageXAxis === xAxis &&
+      preset.pageXSign === xSign &&
+      preset.pageYAxis === yAxis &&
+      preset.pageYSign === ySign
+    ) {
+      return key;
+    }
+  }
+  return 'custom';
+}
+
+export function sanitizeDeviceAxes(deviceConfig) {
+  const xAxis = String(deviceConfig.pageXAxis || 'X').toUpperCase() === 'Y' ? 'Y' : 'X';
+  let yAxis = String(deviceConfig.pageYAxis || 'Y').toUpperCase() === 'Y' ? 'Y' : 'X';
+  if (yAxis === xAxis) {
+    yAxis = xAxis === 'X' ? 'Y' : 'X';
+  }
+  deviceConfig.pageXAxis = xAxis;
+  deviceConfig.pageYAxis = yAxis;
+  deviceConfig.pageXSign = Number(deviceConfig.pageXSign ?? 1) < 0 ? -1 : 1;
+  deviceConfig.pageYSign = Number(deviceConfig.pageYSign ?? -1) < 0 ? -1 : 1;
+  deviceConfig.directionPreset = detectDirectionPreset(deviceConfig);
+  return deviceConfig;
+}
+
 export function applyDirectionPreset(deviceConfig, presetKey) {
+  if (presetKey === 'custom') {
+    deviceConfig.directionPreset = 'custom';
+    return;
+  }
   const p = DIRECTION_PRESETS[presetKey];
   if (!p) return;
   deviceConfig.directionPreset = presetKey;

@@ -28,6 +28,7 @@ import {
   SAMPLE_TEXT,
   applyDirectionPreset,
   clearBackgroundImage,
+  detectDirectionPreset,
   exportReceiptTemplateJson,
   exportSignerBindingsJson,
   loadAppState,
@@ -870,7 +871,7 @@ function syncControlsFromState() {
 
   $('write-speed').value = String(d.writeSpeed ?? 8000);
   $('travel-speed').value = String(d.travelSpeed ?? 10000);
-  $('direction-preset').value = d.directionPreset || 'vertical_down_neg';
+  syncAxisMappingUi();
   $('origin-corner').value = d.originCorner || 'top-left';
   $('write-done-pos').value = d.writeDonePos || 'origin';
   $('offset-x').value = String(d.offsetX ?? 0);
@@ -879,6 +880,45 @@ function syncControlsFromState() {
   $('auto-set-origin').checked = Boolean(d.autoSetOrigin);
 
   syncRightInspector();
+}
+
+function syncAxisMappingUi() {
+  const d = state.device;
+  const xAxis = String(d.pageXAxis || 'X').toUpperCase() === 'Y' ? 'Y' : 'X';
+  let yAxis = String(d.pageYAxis || 'Y').toUpperCase() === 'Y' ? 'Y' : 'X';
+  if (yAxis === xAxis) yAxis = xAxis === 'X' ? 'Y' : 'X';
+
+  const xSign = Number(d.pageXSign ?? 1) < 0 ? -1 : 1;
+  const ySign = Number(d.pageYSign ?? -1) < 0 ? -1 : 1;
+  d.pageXAxis = xAxis;
+  d.pageYAxis = yAxis;
+  d.pageXSign = xSign;
+  d.pageYSign = ySign;
+  d.directionPreset = detectDirectionPreset(d);
+
+  $('direction-preset').value = d.directionPreset;
+  $('page-x-axis').value = xAxis;
+  $('page-x-sign').value = String(xSign);
+  $('page-y-axis').value = yAxis;
+  $('page-y-sign').value = String(ySign);
+
+  const xSym = xSign > 0 ? '+' : '-';
+  const ySym = ySign > 0 ? '+' : '-';
+  $('axis-mapping-summary').textContent = `纸面右(→) = 电机 ${xAxis}${xSym} · 纸面下(↓) = 电机 ${yAxis}${ySym}`;
+
+  const physXSign = xAxis === 'X' ? xSign : ySign;
+  const physYSign = xAxis === 'Y' ? xSign : ySign;
+  $('invert-x-btn').textContent = `X 轴 (${physXSign > 0 ? '+' : '-'}) 取反`;
+  $('invert-y-btn').textContent = `Y 轴 (${physYSign > 0 ? '+' : '-'}) 取反`;
+
+  const setJogLabel = (dir, text) => {
+    const btn = document.querySelector(`.jog-btn[data-jog="${dir}"]`);
+    if (btn) btn.textContent = text;
+  };
+  setJogLabel('up', `▲ ${yAxis}${-ySign > 0 ? '+' : '-'}`);
+  setJogLabel('down', `▼ ${yAxis}${ySym}`);
+  setJogLabel('left', `◀ ${xAxis}${-xSign > 0 ? '+' : '-'}`);
+  setJogLabel('right', `${xAxis}${xSym} ▶`);
 }
 
 function updateTransportOptionVisibility() {
@@ -1706,9 +1746,74 @@ bindDeviceInput('custom-pen-up', 'customPenUp', String);
 bindDeviceInput('custom-pen-down', 'customPenDown', String);
 bindDeviceInput('write-speed', 'writeSpeed', Number);
 bindDeviceInput('travel-speed', 'travelSpeed', Number);
-bindDeviceInput('direction-preset', 'directionPreset', String, (v) => {
-  applyDirectionPreset(state.device, v);
+$('direction-preset').addEventListener('change', (e) => {
+  const val = e.target.value;
+  if (val === 'custom') {
+    state.device.directionPreset = 'custom';
+  } else {
+    applyDirectionPreset(state.device, val);
+  }
+  syncAxisMappingUi();
+  saveAppState(state);
+  showActivePage();
 });
+
+const commitAxisChange = () => {
+  syncAxisMappingUi();
+  saveAppState(state);
+  showActivePage();
+};
+
+$('page-x-axis').addEventListener('change', (e) => {
+  const xAxis = e.target.value === 'Y' ? 'Y' : 'X';
+  state.device.pageXAxis = xAxis;
+  state.device.pageYAxis = xAxis === 'X' ? 'Y' : 'X';
+  commitAxisChange();
+});
+
+$('page-y-axis').addEventListener('change', (e) => {
+  const yAxis = e.target.value === 'Y' ? 'Y' : 'X';
+  state.device.pageYAxis = yAxis;
+  state.device.pageXAxis = yAxis === 'X' ? 'Y' : 'X';
+  commitAxisChange();
+});
+
+$('page-x-sign').addEventListener('change', (e) => {
+  state.device.pageXSign = Number(e.target.value) < 0 ? -1 : 1;
+  commitAxisChange();
+});
+
+$('page-y-sign').addEventListener('change', (e) => {
+  state.device.pageYSign = Number(e.target.value) < 0 ? -1 : 1;
+  commitAxisChange();
+});
+
+$('axis-swap-btn').addEventListener('click', () => {
+  const prevX = state.device.pageXAxis;
+  state.device.pageXAxis = state.device.pageYAxis;
+  state.device.pageYAxis = prevX;
+  commitAxisChange();
+  showToast('已互换横轴与纵轴对应的物理电机', 'info');
+});
+
+$('invert-x-btn').addEventListener('click', () => {
+  if (state.device.pageXAxis === 'X') {
+    state.device.pageXSign = -Number(state.device.pageXSign ?? 1);
+  } else {
+    state.device.pageYSign = -Number(state.device.pageYSign ?? -1);
+  }
+  commitAxisChange();
+});
+
+$('invert-y-btn').addEventListener('click', () => {
+  if (state.device.pageYAxis === 'Y') {
+    state.device.pageYSign = -Number(state.device.pageYSign ?? -1);
+  } else {
+    state.device.pageXSign = -Number(state.device.pageXSign ?? 1);
+  }
+  commitAxisChange();
+});
+
 bindDeviceInput('origin-corner', 'originCorner', String);
 bindDeviceInput('write-done-pos', 'writeDonePos', String);
 bindDeviceInput('offset-x', 'offsetX', Number);

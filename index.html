@@ -9,7 +9,7 @@
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EG%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261208r4" />
+  <link rel="stylesheet" href="./css/style.css?v=20261208r5" />
 </head>
 <body>
   <!-- 顶部主控制栏 -->
@@ -572,6 +572,58 @@
           </div>
         </section>
 
+        <section id="axis-mapping-card" class="card">
+          <div class="card-head">
+            <span class="card-title">坐标系与 XY 轴映射</span>
+            <button id="axis-swap-btn" type="button" class="btn btn-xs btn-ghost" title="互换横轴与纵轴对应的物理电机">⇄ 互换横纵轴</button>
+          </div>
+
+          <label class="field">
+            <span>常用方向预设</span>
+            <select id="direction-preset">
+              <option value="vertical_down_neg">竖向（默认：X+向右，Y-向下）</option>
+              <option value="vertical_all_pos">竖向（象限正：X+向右，Y+向下）</option>
+              <option value="vertical_flipped">竖向翻转（X-向右，Y+向下）</option>
+              <option value="horizontal">横向（Y-向右，X-向下）</option>
+              <option value="horizontal_pos">横向翻转（Y+向右，X+向下）</option>
+              <option value="custom">自定义轴映射</option>
+            </select>
+          </label>
+
+          <div class="axis-config-grid">
+            <div class="axis-row">
+              <span class="axis-row-label">横轴 (→ 右)</span>
+              <select id="page-x-axis" class="select-xs" aria-label="纸面横轴对应物理轴">
+                <option value="X">X 轴</option>
+                <option value="Y">Y 轴</option>
+              </select>
+              <select id="page-x-sign" class="select-xs" aria-label="纸面横轴正负方向">
+                <option value="1">+ 正方向</option>
+                <option value="-1">- 负方向</option>
+              </select>
+            </div>
+
+            <div class="axis-row">
+              <span class="axis-row-label">纵轴 (↓ 下)</span>
+              <select id="page-y-axis" class="select-xs" aria-label="纸面纵轴对应物理轴">
+                <option value="Y">Y 轴</option>
+                <option value="X">X 轴</option>
+              </select>
+              <select id="page-y-sign" class="select-xs" aria-label="纸面纵轴正负方向">
+                <option value="-1">- 负方向</option>
+                <option value="1">+ 正方向</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="axis-invert-row">
+            <button id="invert-x-btn" type="button" class="btn btn-xs btn-ghost">X 轴 (+) 取反</button>
+            <button id="invert-y-btn" type="button" class="btn btn-xs btn-ghost">Y 轴 (-) 取反</button>
+          </div>
+
+          <div id="axis-mapping-summary" class="resolved-pill mono">纸面右(→) = 电机 X+ · 纸面下(↓) = 电机 Y-</div>
+        </section>
+
         <details class="card card-details">
           <summary class="card-details-summary">⚙️ 机器预设与抬落笔标定</summary>
           <div class="details-body">
@@ -639,16 +691,6 @@
               <label class="field">
                 <span>空驶速度</span>
                 <input id="travel-speed" type="number" min="200" max="30000" step="100" value="10000" />
-              </label>
-              <label class="field full-span">
-                <span>纸面方向映射</span>
-                <select id="direction-preset">
-                  <option value="vertical_down_neg">竖向（默认：X+向右，Y-向下）</option>
-                  <option value="vertical_all_pos">竖向（象限正：X+向右，Y+向下）</option>
-                  <option value="vertical_flipped">竖向翻转（X-向右，Y+向下）</option>
-                  <option value="horizontal">横向（Y-向右，X-向下）</option>
-                  <option value="horizontal_pos">横向翻转（Y+向右，X+向下）</option>
-                </select>
               </label>
               <label class="field">
                 <span>原点位置</span>
@@ -933,7 +975,50 @@
     <div class="modal-scroll hidden" data-fs-panel="github">
       <div class="card" style="margin-bottom:10px">
         <div class="card-head">
-          <span class="card-title">方式 1：直接添加单个 GitHub / CDN Raw 字体直链</span>
+          <span class="card-title">方式 1：预置开源手写字体仓库（一键扫描清单 → 勾选导入）</span>
+        </div>
+        <div id="fs-preset-repos" class="preset-repo-grid"></div>
+        <div class="form-grid two-col" style="margin-top:6px">
+          <label class="field">
+            <span>仓库或子目录（如 owner/repo 或 github.com/.../tree/main/fonts）</span>
+            <input id="fs-repo-input" type="text" class="mono" placeholder="wordshub/free-font/assets/font/中文" />
+          </label>
+          <label class="field">
+            <span>分支名（留空自动探测）</span>
+            <input id="fs-repo-branch" type="text" class="mono" placeholder="自动" />
+          </label>
+          <label class="field">
+            <span>可选 GitHub 只读 Token（遇 API 限流 403 或拉取最新提交时填写）</span>
+            <input id="fs-repo-token" type="password" class="mono" placeholder="ghp_...（可留空，不保存）" />
+          </label>
+          <div class="field" style="justify-content:flex-end">
+            <div class="inline-row">
+              <label class="checkbox-inline compact-check" title="跳过预置清单，强制请求 GitHub/jsDelivr 接口拉取最新文件列表">
+                <input id="fs-repo-force-api" type="checkbox" />
+                <span>强制实时扫</span>
+              </label>
+              <button id="fs-repo-scan-btn" type="button" class="btn btn-sm btn-primary" style="flex:1">🔍 扫描字体清单</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="scan-toolbar">
+          <input id="fs-scan-filter" type="search" class="input-sm" placeholder="筛选字体名称或路径..." style="flex:1;min-width:140px" />
+          <button id="fs-scan-select-all-btn" type="button" class="btn btn-xs btn-ghost" disabled>全选</button>
+          <button id="fs-scan-clear-sel-btn" type="button" class="btn btn-xs btn-ghost" disabled>清空勾选</button>
+          <label class="checkbox-inline compact-check">
+            <input id="fs-scan-preload-check" type="checkbox" />
+            <span>导入后立即下载缓存</span>
+          </label>
+          <button id="fs-scan-import-selected-btn" type="button" class="btn btn-sm btn-primary" disabled>导入所选 (0)</button>
+        </div>
+        <div id="fs-repo-status" class="helper-text">点击上方任意预置手写仓库一键列出清单；勾选想要的字体即可批量加入字库，支持按需懒加载或立即缓存。</div>
+        <div id="fs-scan-list" class="scan-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">方式 2：直接添加单个 GitHub / CDN Raw 字体直链</span>
         </div>
         <div class="form-grid two-col">
           <label class="field full-span">
@@ -951,37 +1036,6 @@
             </div>
           </div>
         </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <span class="card-title">方式 2：扫描公开 GitHub 仓库 / 目录字体清单（零流量扫目录）</span>
-          <div class="card-actions">
-            <button type="button" class="btn btn-xs btn-ghost" data-gh-repo="lxgw/LxgwWenKai">lxgw/LxgwWenKai</button>
-            <button type="button" class="btn btn-xs btn-ghost" data-gh-repo="wordshub/free-font">wordshub/free-font</button>
-          </div>
-        </div>
-        <div class="form-grid two-col">
-          <label class="field">
-            <span>仓库或子目录（如 owner/repo 或 github.com/.../tree/main/fonts）</span>
-            <input id="fs-repo-input" type="text" class="mono" placeholder="wordshub/free-font" />
-          </label>
-          <label class="field">
-            <span>分支名（留空自动探测）</span>
-            <input id="fs-repo-branch" type="text" class="mono" placeholder="自动" />
-          </label>
-          <label class="field full-span">
-            <span>可选 GitHub 只读 Token（遇 API 匿名限流 403 时填写）</span>
-            <input id="fs-repo-token" type="password" class="mono" placeholder="ghp_...（可留空，不保存）" />
-          </label>
-        </div>
-        <div class="inline-row wrap-row">
-          <button id="fs-repo-scan-btn" type="button" class="btn btn-sm btn-primary">🔍 扫描字体清单</button>
-          <input id="fs-scan-filter" type="search" class="input-sm" placeholder="筛选扫描结果..." style="flex:1" />
-          <button id="fs-scan-add-all-btn" type="button" class="btn btn-sm btn-ghost" disabled>全部加入目录</button>
-        </div>
-        <div id="fs-repo-status" class="helper-text">仅读取仓库文件列表（跳过 Git LFS 指针自动识别），使用某个字体时再单文件按需下载并写入浏览器缓存。</div>
-        <div id="fs-scan-list" class="scan-list"></div>
       </div>
     </div>
   </dialog>
@@ -1063,30 +1117,30 @@
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261208r4",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r4",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r4",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r4",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r4",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r4",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r4",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r4",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r4",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r4",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r4",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r4",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261208r4",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r4",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r4",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r4",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r4",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r4",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r4",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r4",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r4"
+      "./js/app.js": "./js/app.js?v=20261208r5",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r5",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r5",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r5",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r5",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r5",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r5",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r5",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r5",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r5",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r5",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r5",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261208r5",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r5",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r5",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r5",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r5",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r5",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r5",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r5",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r5"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261208r4"></script>
+  <script type="module" src="./js/app.js?v=20261208r5"></script>
 </body>
 </html>
