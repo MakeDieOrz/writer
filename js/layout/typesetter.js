@@ -427,7 +427,7 @@ function placeSvgComponent(el, binding) {
  * 多签名流式容器：
  * 1) 签字人列表去重并直接引用 KV / 连笔签名库；
  * 2) 容器内流式自动换行，每个单签名作为不可拆分的整体单元，绝不折断；
- * 3) 每个签名施加明显且自然的独立随机错落（X/Y 偏置、字号微差、倾角、间距起伏）。
+ * 3) 每个签名支持独立配置上下、左右、大小、横向间隔与行间隔随机量，并防重叠不越界。
  */
 function typesetMultiSignElement({
   el,
@@ -445,11 +445,21 @@ function typesetMultiSignElement({
   );
   if (keys.length === 0) return;
 
+  const boxSeed =
+    (Math.floor(rng() * 0x7fffffff) ^ Math.imul((Number(el.randomSeed || 0) + 1) | 0, 2654435761)) >>> 0;
+  const boxRng = mulberry32(boxSeed);
+
   const baseFontSize = Math.max(4, Number(el.fontSizeMm || 10.5));
   const charSpacing = Number(el.charSpacingMm ?? 0.8);
   const lineHeight = Math.max(baseFontSize * 1.25, Number(el.lineHeightMm || baseFontSize * 1.9));
-  const baseGap = Math.max(2, Number(el.itemGapMm ?? 12));
-  const scatter = Math.max(0, Math.min(1.8, Number(el.scatterStrength ?? 0.75)));
+  const baseGap = Math.max(0, Number(el.itemGapMm ?? 12));
+  const mult = Math.max(0, Math.min(2.5, Number(el.scatterStrength ?? 1.0)));
+  const effJitterY = Math.max(0, Math.min(25, Number(el.jitterYMm ?? 3.5))) * mult;
+  const effJitterX = Math.max(0, Math.min(25, Number(el.jitterXMm ?? 3.0))) * mult;
+  const effSizePct = Math.max(0, Math.min(60, Number(el.sizeJitterPct ?? 15))) * mult;
+  const effGapJitter = Math.max(0, Math.min(30, Number(el.gapJitterMm ?? 4.0))) * mult;
+  const effLineGapJitter = Math.max(0, Math.min(25, Number(el.lineGapJitterMm ?? 3.0))) * mult;
+  const tiltFactor = Math.min(1.5, mult);
   const offX = Number(binding.offsetXMm || 0);
   const offY = Number(binding.offsetYMm || 0);
 
@@ -460,16 +470,18 @@ function typesetMultiSignElement({
       signerBindings,
       fontEngine
     );
-    const sizeScale = (itemBinding.sizeScale || 1) * (1 + (rng() * 2 - 1) * (0.11 * scatter));
+    const randScale = Math.max(0.45, Math.min(1.75, 1 + (boxRng() * 2 - 1) * (effSizePct / 100)));
+    const sizeScale = (itemBinding.sizeScale || 1) * randScale;
     const fontSize = Math.max(4, baseFontSize * sizeScale);
-    const skewDeg = Number(itemBinding.skewDeg || 0) + (rng() * 2 - 1) * (5.0 * scatter);
-    const jitterX = (rng() * 2 - 1) * (3.2 * scatter) + Number(itemBinding.offsetXMm || 0);
-    const jitterY = (rng() * 2 - 1) * (3.8 * scatter) + Number(itemBinding.offsetYMm || 0);
+    const scaledCharSpacing = charSpacing * randScale;
+    const skewDeg = Number(itemBinding.skewDeg || 0) + (boxRng() * 2 - 1) * (4.5 * tiltFactor);
+    const jitterX = (boxRng() * 2 - 1) * effJitterX + Number(itemBinding.offsetXMm || 0);
+    const jitterY = (boxRng() * 2 - 1) * effJitterY + Number(itemBinding.offsetYMm || 0);
     const tpsStrength = Math.min(
       0.85,
-      Math.max(0.08, Number(itemBinding.tpsStrength ?? layoutConfig.tpsStrength ?? 0.2) + 0.08 * scatter)
+      Math.max(0.08, Number(itemBinding.tpsStrength ?? layoutConfig.tpsStrength ?? 0.2) + 0.06 * tiltFactor)
     );
-    const gapAfter = Math.max(2, baseGap + (rng() * 2 - 1) * (2.6 * scatter));
+    const gapAfter = Math.max(1.0, baseGap + (boxRng() * 2 - 1) * effGapJitter);
 
     if (itemBinding.type === 'signature' && itemBinding.signature) {
       const aspect = Math.max(0.6, Number(itemBinding.signature.aspectRatio || 2.5));
@@ -480,6 +492,7 @@ function typesetMultiSignElement({
         type: 'signature',
         itemBinding,
         fontSize,
+        scaledCharSpacing,
         skewDeg,
         jitterX,
         jitterY,
@@ -505,7 +518,8 @@ function typesetMultiSignElement({
       return { char: ch, glyph, width: gw };
     });
     const tokenW =
-      glyphs.reduce((sum, g) => sum + g.width, 0) + Math.max(0, glyphs.length - 1) * charSpacing;
+      glyphs.reduce((sum, g) => sum + g.width, 0) +
+      Math.max(0, glyphs.length - 1) * scaledCharSpacing;
     return {
       key,
       type: 'font',
@@ -513,6 +527,7 @@ function typesetMultiSignElement({
       itemConfig,
       glyphs,
       fontSize,
+      scaledCharSpacing,
       skewDeg,
       jitterX,
       jitterY,
@@ -523,13 +538,15 @@ function typesetMultiSignElement({
     };
   });
 
-  // 按整签不可拆散原则进行流式换行
+  // 按整签不可拆散原则在预留左右抖动边距内进行流式换行
+  const padX = Math.min(effJitterX * 0.65, el.widthMm * 0.12);
+  const innerWidth = Math.max(12, el.widthMm - padX * 2);
   const lines = [];
   let curLine = [];
   let curWidth = 0;
   for (const tok of tokens) {
     const gap = curLine.length > 0 ? curLine[curLine.length - 1].gapAfter : 0;
-    if (curLine.length > 0 && curWidth + gap + tok.tokenW > el.widthMm) {
+    if (curLine.length > 0 && curWidth + gap + tok.tokenW > innerWidth) {
       lines.push({ items: curLine, width: curWidth });
       curLine = [tok];
       curWidth = tok.tokenW;
@@ -550,7 +567,8 @@ function typesetMultiSignElement({
   }
 
   const align = el.align || 'left';
-  const topPadding = Math.max(0, (Math.min(lineHeight, el.heightMm) - baseFontSize) / 2);
+  const padY = Math.min(effJitterY * 0.55, el.heightMm * 0.12);
+  const topPadding = Math.max(padY, (Math.min(lineHeight, el.heightMm) - baseFontSize) / 2);
   let lineTopY = el.yMm + offY + topPadding;
   const bottomLimit = el.yMm + offY + el.heightMm - baseFontSize * 0.3;
 
@@ -565,16 +583,23 @@ function typesetMultiSignElement({
       lineTopY = el.yMm + offY + topPadding;
     }
 
-    let cursorX = el.xMm + offX;
+    let cursorX = el.xMm + offX + padX;
     if (align === 'center') {
-      cursorX = el.xMm + offX + Math.max(0, (el.widthMm - line.width) / 2);
+      cursorX = el.xMm + offX + Math.max(padX, (el.widthMm - line.width) / 2);
     } else if (align === 'right') {
-      cursorX = el.xMm + offX + Math.max(0, el.widthMm - line.width);
+      cursorX = el.xMm + offX + Math.max(padX, el.widthMm - padX - line.width);
     }
 
-    for (const tok of line.items) {
-      const drawX = Math.max(el.xMm + 1, Math.min(el.xMm + el.widthMm - tok.tokenW, cursorX + tok.jitterX));
-      const drawY = lineTopY + tok.jitterY;
+    let prevRightEdge = el.xMm + offX + 0.5;
+    for (let idx = 0; idx < line.items.length; idx++) {
+      const tok = line.items[idx];
+      const minX = idx === 0 ? el.xMm + offX + 0.5 : prevRightEdge + 1.2;
+      const maxX = el.xMm + offX + Math.max(1, el.widthMm - tok.tokenW - 0.5);
+      const rawX = cursorX + tok.jitterX;
+      const drawX = minX <= maxX ? Math.max(minX, Math.min(maxX, rawX)) : Math.max(el.xMm + offX + 0.5, maxX);
+      const minDrawY = el.yMm + offY + 0.5;
+      const maxDrawY = el.yMm + offY + Math.max(1, el.heightMm - tok.tokenH - 0.5);
+      const drawY = Math.max(minDrawY, Math.min(maxDrawY, lineTopY + tok.jitterY));
       const subBoxId = `${el.id}__${tok.key}`;
 
       if (tok.type === 'signature') {
@@ -597,7 +622,7 @@ function typesetMultiSignElement({
           subBox,
           subBinding,
           layoutConfig,
-          rng
+          boxRng
         );
         for (const pts of sigStrokes) {
           page.strokes.push({ points: pts, char: tok.key, charIndex: page.charCount, boxId: subBoxId });
@@ -613,20 +638,26 @@ function typesetMultiSignElement({
             item.width,
             tok.fontSize,
             tok.itemConfig,
-            rng
+            boxRng
           );
           for (const pts of placed) {
             page.strokes.push({ points: pts, char: item.char, charIndex: page.charCount, boxId: subBoxId });
           }
           if (item.char.trim()) page.charCount++;
-          cx += item.width + charSpacing;
+          cx += item.width + tok.scaledCharSpacing;
         }
       }
 
-      cursorX += tok.tokenW + tok.gapAfter;
+      prevRightEdge = drawX + tok.tokenW;
+      cursorX = Math.max(cursorX + tok.tokenW + tok.gapAfter, prevRightEdge + 1.2);
     }
 
-    lineTopY += lineHeight;
+    const lineMaxH = line.items.reduce((m, t) => Math.max(m, t.tokenH), baseFontSize);
+    const rowAdvance = Math.max(
+      lineMaxH * 1.05,
+      lineHeight + (boxRng() * 2 - 1) * effLineGapJitter
+    );
+    lineTopY += rowAdvance;
   }
 }
 

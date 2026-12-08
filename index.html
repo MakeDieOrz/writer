@@ -9,7 +9,7 @@
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EG%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261208r8" />
+  <link rel="stylesheet" href="./css/style.css?v=20261208r9" />
 </head>
 <body>
   <!-- 顶部主控制栏 -->
@@ -286,21 +286,53 @@
                   <button id="ms-open-kv-btn" type="button" class="btn btn-xs btn-ghost">管理 KV</button>
                 </div>
                 <div class="inline-row wrap-row">
-                  <input id="ms-signer-search" type="search" class="input-xs" placeholder="搜索签字人..." style="flex:1;min-width:90px" />
+                  <input id="ms-signer-search" type="search" class="input-xs" placeholder="搜索签字人..." style="flex:1;min-width:80px" />
                   <button id="ms-select-all-btn" type="button" class="btn btn-xs btn-ghost">全选</button>
                   <button id="ms-clear-all-btn" type="button" class="btn btn-xs btn-ghost">清空</button>
                   <button id="ms-shuffle-btn" type="button" class="btn btn-xs btn-ghost" title="打乱签名先后顺序">打乱</button>
+                  <button id="ms-reroll-btn" type="button" class="btn btn-xs btn-ghost" title="保持签名顺序，重新生成上下/左右/大小/间隔随机排布">🎲 重随</button>
                 </div>
                 <div id="ms-signer-checklist" class="ms-checklist"></div>
                 <div class="form-grid two-col" style="margin-top:4px">
                   <label class="field">
-                    <span>签名间距 (mm)</span>
-                    <input id="ms-item-gap" type="number" min="2" max="40" step="1" value="12" />
+                    <span>基础间隔 (mm)</span>
+                    <input id="ms-item-gap" type="number" min="0" max="40" step="0.5" value="12" />
                   </label>
                   <label class="field">
-                    <span>错落随机度 (<span id="val-ms-scatter">75%</span>)</span>
-                    <input id="ms-scatter" type="range" min="0" max="1.6" step="0.05" value="0.75" />
+                    <span>总随机倍率 (<span id="val-ms-scatter">100%</span>)</span>
+                    <input id="ms-scatter" type="range" min="0" max="2" step="0.05" value="1" />
                   </label>
+                </div>
+                <div class="ms-random-box">
+                  <div class="ms-random-head">
+                    <span>🎲 单签独立随机量</span>
+                    <button id="ms-random-reset-btn" type="button" class="btn btn-xs btn-ghost">默认</button>
+                  </div>
+                  <div class="form-grid two-col">
+                    <label class="field">
+                      <span>上下随机 (±mm)</span>
+                      <input id="ms-jitter-y" type="number" min="0" max="20" step="0.5" value="3.5" />
+                    </label>
+                    <label class="field">
+                      <span>左右随机 (±mm)</span>
+                      <input id="ms-jitter-x" type="number" min="0" max="20" step="0.5" value="3" />
+                    </label>
+                    <label class="field">
+                      <span>大小随机 (±%)</span>
+                      <input id="ms-size-jitter" type="number" min="0" max="50" step="1" value="15" />
+                    </label>
+                    <label class="field">
+                      <span>横向间隔 (±mm)</span>
+                      <input id="ms-gap-jitter" type="number" min="0" max="25" step="0.5" value="4" />
+                    </label>
+                    <label class="field">
+                      <span>行间隔 (±mm)</span>
+                      <input id="ms-line-gap-jitter" type="number" min="0" max="20" step="0.5" value="3" />
+                    </label>
+                    <div class="field" style="justify-content:flex-end">
+                      <button id="ms-random-zero-btn" type="button" class="btn btn-xs btn-ghost" title="将五项随机量全部归零">全部归零</button>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -1296,31 +1328,31 @@
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261208r8",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r8",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r8",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r8",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r8",
-      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261208r8",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r8",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r8",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r8",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r8",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r8",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r8",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r8",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261208r8",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r8",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r8",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r8",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r8",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r8",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r8",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r8",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r8"
+      "./js/app.js": "./js/app.js?v=20261208r9",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r9",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r9",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r9",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r9",
+      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261208r9",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r9",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r9",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r9",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r9",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r9",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r9",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r9",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261208r9",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r9",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r9",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r9",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r9",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r9",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r9",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r9",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r9"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261208r8"></script>
+  <script type="module" src="./js/app.js?v=20261208r9"></script>
 </body>
 </html>

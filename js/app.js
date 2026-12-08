@@ -719,9 +719,14 @@ function syncRightInspector() {
   if (isMultiSig) {
     renderMultiSignChecklist(box);
     $('ms-item-gap').value = String(box.itemGapMm ?? 12);
-    const sc = Number(box.scatterStrength ?? 0.75);
+    const sc = Number(box.scatterStrength ?? 1.0);
     $('ms-scatter').value = String(sc);
     $('val-ms-scatter').textContent = `${Math.round(sc * 100)}%`;
+    $('ms-jitter-y').value = String(box.jitterYMm ?? 3.5);
+    $('ms-jitter-x').value = String(box.jitterXMm ?? 3.0);
+    $('ms-size-jitter').value = String(box.sizeJitterPct ?? 15);
+    $('ms-gap-jitter').value = String(box.gapJitterMm ?? 4.0);
+    $('ms-line-gap-jitter').value = String(box.lineGapJitterMm ?? 3.0);
   }
   if (box.subkind === 'rmb' && box.rmbAmount !== undefined) {
     $('rmb-input').value = String(box.rmbAmount);
@@ -1612,6 +1617,13 @@ $('ms-shuffle-btn').addEventListener('click', () => {
   renderMultiSignChecklist(box);
   rebuildDocument();
 });
+$('ms-reroll-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box || box.kind !== 'multisign') return;
+  box.randomSeed = (Number(box.randomSeed || 0) + 1) % 1000000;
+  commitSnapshot();
+  rebuildDocument();
+});
 $('ms-open-kv-btn').addEventListener('click', () => {
   refreshAllFontSelects();
   kvStudioDialog.showModal();
@@ -1619,16 +1631,62 @@ $('ms-open-kv-btn').addEventListener('click', () => {
 $('ms-item-gap').addEventListener('input', (e) => {
   const box = findSelectedBox();
   if (!box || box.kind !== 'multisign') return;
-  box.itemGapMm = Math.max(2, Number(e.target.value || 12));
-  scheduleRebuild(100);
+  box.itemGapMm = e.target.value === '' ? 12 : Math.max(0, Number(e.target.value));
+  scheduleRebuild(80);
 });
+$('ms-item-gap').addEventListener('change', () => commitSnapshot());
 $('ms-scatter').addEventListener('input', (e) => {
   const box = findSelectedBox();
   if (!box || box.kind !== 'multisign') return;
   const v = Math.max(0, Number(e.target.value || 0));
   box.scatterStrength = v;
   $('val-ms-scatter').textContent = `${Math.round(v * 100)}%`;
-  scheduleRebuild(100);
+  scheduleRebuild(80);
+});
+$('ms-scatter').addEventListener('change', () => commitSnapshot());
+
+for (const [elId, field, maxVal] of [
+  ['ms-jitter-y', 'jitterYMm', 25],
+  ['ms-jitter-x', 'jitterXMm', 25],
+  ['ms-size-jitter', 'sizeJitterPct', 60],
+  ['ms-gap-jitter', 'gapJitterMm', 30],
+  ['ms-line-gap-jitter', 'lineGapJitterMm', 25],
+]) {
+  $(elId).addEventListener('input', (e) => {
+    const box = findSelectedBox();
+    if (!box || box.kind !== 'multisign') return;
+    if (e.target.value === '') return;
+    box[field] = Math.max(0, Math.min(maxVal, Number(e.target.value)));
+    scheduleRebuild(80);
+  });
+  $(elId).addEventListener('change', () => commitSnapshot());
+}
+
+$('ms-random-reset-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box || box.kind !== 'multisign') return;
+  box.scatterStrength = 1.0;
+  box.jitterYMm = 3.5;
+  box.jitterXMm = 3.0;
+  box.sizeJitterPct = 15;
+  box.gapJitterMm = 4.0;
+  box.lineGapJitterMm = 3.0;
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument();
+});
+
+$('ms-random-zero-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box || box.kind !== 'multisign') return;
+  box.jitterYMm = 0;
+  box.jitterXMm = 0;
+  box.sizeJitterPct = 0;
+  box.gapJitterMm = 0;
+  box.lineGapJitterMm = 0;
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument();
 });
 
 $('box-dup-btn').addEventListener('click', () => duplicateBox(selectedBoxId));
