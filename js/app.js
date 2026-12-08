@@ -204,6 +204,9 @@ const preview = new CanvasPreview($('preview-canvas'), {
   onDropSvgFile: async (file, mmX, mmY) => {
     await importSvgFileAsElement(file, mmX, mmY);
   },
+  onDropGfontFiles: async (files) => {
+    await importAndActivateGfontFiles(files);
+  },
   onDropImage: (file) => {
     loadBackgroundFile(file);
   },
@@ -1356,6 +1359,38 @@ $('preset-clear-btn').addEventListener('click', () => {
   rebuildDocument({ resetPlayback: true });
   updateFloatBarPosition();
   showToast('已清空当前画布组件，可从左侧拖入组件', 'info');
+});
+
+async function importAndActivateGfontFiles(fileList) {
+  if (!fileList || fileList.length === 0) return;
+  showToast('正在离线解析 .gfont 单线字库...', 'info');
+  const res = await fontLibrary.importLocalFiles(fileList);
+  if (res.imported.length === 0) {
+    const errMsg = res.failed[0]?.error || '未检测到有效的 .gfont 字库文件';
+    showToast(`导入 .gfont 失败：${errMsg}`, 'error');
+    return;
+  }
+
+  const first = res.imported[0];
+  state.layout.defaultFontId = first.id;
+
+  const box = findSelectedBox();
+  if (box && box.kind !== 'svg' && box.kind !== 'multisign' && box.fontId && box.fontId !== 'auto') {
+    box.fontId = first.id;
+    commitSnapshot();
+  }
+
+  refreshAllFontSelects();
+  syncControlsFromState();
+  syncRightInspector();
+  await rebuildDocument();
+  showToast(`已离线解析「${first.name}」(${first.glyphCount || 0} 字，保留原笔顺) 并立即启用`, 'success');
+}
+
+$('quick-import-gfont-input')?.addEventListener('change', async (e) => {
+  const files = e.target.files;
+  await importAndActivateGfontFiles(files);
+  e.target.value = '';
 });
 
 $('open-kv-studio-btn').addEventListener('click', () => {

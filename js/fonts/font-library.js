@@ -1,5 +1,6 @@
 import { FONT_STORE_NAME, openAssetDb } from '../ui/device-config.js';
 import { parseCustomJsonFont, parseSvgFont } from './custom-font.js';
+import { createGfontRuntime, generateSvgFont, parseGfont } from './gfont.js';
 import { clearSkeletonCache, ensureFontLoaded } from './skeleton.js';
 
 const CATALOG_STORAGE_KEY = 'grbl_writer_font_library_v1';
@@ -419,7 +420,7 @@ async function idbDeleteFont(key) {
 
 function cleanDisplayName(filename) {
   return String(filename || '未命名字体')
-    .replace(/\.(ttf|otf|woff2?|svg|json)$/i, '')
+    .replace(/\.(ttf|otf|woff2?|gfont|svg|json)$/i, '')
     .replace(/[_]+/g, ' ')
     .trim();
 }
@@ -568,6 +569,18 @@ export class FontLibrary {
     }
 
     if (font.kind === 'local_vector') {
+      if (font.vectorType === 'gfont') {
+        const buf = await idbGetFont(font.id);
+        if (!buf) {
+          throw new Error(`本地缓存中缺少「${font.name}」.gfont 数据，请重新导入`);
+        }
+        onStatus?.(`正在离线解析单线字库「${font.name}」...`);
+        const parsed = await parseGfont(buf);
+        const runtime = createGfontRuntime(parsed);
+        this._vectorMaps.set(font.id, runtime);
+        this._loadedIds.add(font.id);
+        return;
+      }
       const text = await idbGetFont(font.id);
       if (!text) {
         throw new Error(`本地缓存中缺少「${font.name}」矢量数据`);
@@ -668,14 +681,14 @@ export class FontLibrary {
   }
 
   /**
-   * 导入本地单个/多个字体文件或整个文件夹（支持 TTF/OTF/WOFF/WOFF2/SVG Font/JSON）。
+   * 导入本地单个/多个字体文件或整个文件夹（支持 .gfont / TTF / OTF / WOFF / WOFF2 / SVG Font / JSON）。
    */
   async importLocalFiles(fileList, onProgress) {
     const files = Array.from(fileList || []).filter((f) => {
       if (!f || !f.name) return false;
       const rel = f.webkitRelativePath || f.name;
       if (rel.includes('__MACOSX') || f.name.startsWith('.')) return false;
-      return /\.(ttf|otf|woff2?|svg|json)$/i.test(f.name);
+      return /\.(ttf|otf|woff2?|gfont|svg|json)$/i.test(f.name);
     });
 
     const imported = [];
@@ -709,6 +722,40 @@ export class FontLibrary {
             cached: true,
           };
           this._vectorMaps.set(id, map);
+          this._loadedIds.add(id);
+          this._upsertCustomEntry(entry);
+          imported.push(entry);
+        } else if (ext === 'gfont') {
+          const t0 = performance.now();
+          const buf = await file.arrayBuffer();
+          const parsed = await parseGfont(buf, {
+            onProgress: (done, total) => onProgress?.(i + 1, files.length, `${file.name} (${done}/${total} 字形)`),
+          });
+          const runtime = createGfontRuntime(parsed);
+          const id = dupId || `local_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+          await idbPutFont(id, buf);
+          const entry = {
+            id,
+            name: baseName,
+            tag: `单线GFONT(${parsed.stats.totalGlyphs}字)`,
+            kind: 'local_vector',
+            vectorType: 'gfont',
+            cssFamily: '"KaiTi", serif',
+            fileName: file.name,
+            sizeBytes: buf.byteLength,
+            glyphCount: parsed.stats.totalGlyphs,
+            gfontMeta: {
+              version: parsed.version,
+              cjkCount: parsed.stats.cjkCount,
+              asciiCount: parsed.stats.asciiCount,
+              multiVariantGlyphs: parsed.stats.multiVariantGlyphs,
+              cubicGlyphs: parsed.stats.cubicGlyphs,
+              totalStrokes: parsed.stats.totalStrokes,
+              parseMs: Math.round(performance.now() - t0),
+            },
+            cached: true,
+          };
+          this._vectorMaps.set(id, runtime);
           this._loadedIds.add(id);
           this._upsertCustomEntry(entry);
           imported.push(entry);
@@ -1057,6 +1104,23 @@ export class FontLibrary {
     this._vectorMaps.delete(id);
     this._saveCustomCatalog();
     await idbDeleteFont(id);
+  }
+
+  async exportGfontAsSvgFont(fontId, options = {}) {
+    await this.ensureFontReady(fontId);
+    const font = this.getFontById(fontId);
+    const runtime = this._vectorMaps.get(fontId);
+    if (!runtime || typeof runtime.getParsed !== 'function') {
+      throw new Error('该字体不是 .gfont 单线字库，无法导出 SVG Font');
+    }
+    const res = generateSvgFont(runtime.getParsed(), {
+      fontFamily: font.name,
+      ...options,
+    });
+    return {
+      ...res,
+      fileName: `${font.name}.svg`,
+    };
   }
 
   async clearAllCustomBinaryCaches() {

@@ -9,6 +9,18 @@ function formatBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function triggerDownloadText(filename, content, mime = 'image/svg+xml;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1200);
+}
+
 /**
  * 字体库管理弹窗：
  * 1) 全部字体可视化预览卡片（支持筛选、搜索、实时样张试写、设为全局默认 / 应用到当前文本框）
@@ -87,22 +99,37 @@ export class FontStudioDialog {
     const handleLocalFiles = async (fileList) => {
       if (!fileList || fileList.length === 0) return;
       const statusEl = this.dialog.querySelector('#fs-local-status');
-      statusEl.textContent = '正在校验并写入本地 IndexedDB...';
+      const quickBar = this.dialog.querySelector('#fs-gfont-quick-bar');
+      statusEl.textContent = '正在校验、解析并写入本地 IndexedDB...';
       const res = await this.fontLibrary.importLocalFiles(fileList, (done, total, name) => {
         statusEl.textContent = `正在导入 (${done}/${total})：${name}`;
       });
       if (res.totalMatched === 0) {
-        statusEl.textContent = '未检测到 .ttf / .otf / .woff / .woff2 / .svg / .json 字体文件';
+        statusEl.textContent = '未检测到 .gfont / .ttf / .otf / .woff / .woff2 / .svg / .json 字体文件';
+        if (quickBar) quickBar.classList.add('hidden');
         this.callbacks.onToast?.('未检测到可用字体文件', 'warning');
         return;
       }
-      const errNote = res.failed.length > 0 ? `，跳过 ${res.failed.length} 个无效文件` : '';
+      if (res.imported.length === 0 && res.failed.length > 0) {
+        const firstErr = res.failed[0].error || '文件格式不受支持';
+        statusEl.textContent = `导入失败：${res.failed[0].file} — ${firstErr}`;
+        if (quickBar) quickBar.classList.add('hidden');
+        this.callbacks.onToast?.(`导入失败：${firstErr}`, 'error');
+        return;
+      }
+      const errNote = res.failed.length > 0 ? `，跳过 ${res.failed.length} 个无效文件（${res.failed[0].error}）` : '';
       statusEl.textContent = `已导入 ${res.imported.length} 款字体并离线缓存到浏览器${errNote}`;
+      this._renderGfontQuickBar(res.imported);
       this._updateLocalStats();
       this._renderCards();
       this.callbacks.onLibraryChanged?.();
       this.callbacks.onToast?.(`成功离线导入 ${res.imported.length} 款字体`, 'success');
     };
+
+    this.dialog.querySelector('#fs-gfont-files-input')?.addEventListener('change', (e) => {
+      handleLocalFiles(e.target.files);
+      e.target.value = '';
+    });
 
     this.dialog.querySelector('#fs-local-files-input').addEventListener('change', (e) => {
       handleLocalFiles(e.target.files);
@@ -467,6 +494,21 @@ export class FontStudioDialog {
       statePill.textContent = isLoaded ? '已就绪' : font.cached ? '本地缓存' : '按需加载';
       badgeRow.appendChild(statePill);
 
+      if (font.vectorType === 'gfont' && font.gfontMeta) {
+        if (font.gfontMeta.multiVariantGlyphs > 0) {
+          const mv = document.createElement('span');
+          mv.className = 'mini-pill';
+          mv.textContent = `多变体(${font.gfontMeta.multiVariantGlyphs})`;
+          badgeRow.appendChild(mv);
+        }
+        if (font.gfontMeta.cubicGlyphs > 0) {
+          const cb = document.createElement('span');
+          cb.className = 'mini-pill';
+          cb.textContent = '贝塞尔';
+          badgeRow.appendChild(cb);
+        }
+      }
+
       if (font.sizeBytes) {
         const sz = document.createElement('span');
         sz.className = 'mini-pill';
@@ -478,8 +520,12 @@ export class FontStudioDialog {
 
       const sampleEl = document.createElement('div');
       sampleEl.className = 'font-card-sample';
-      sampleEl.style.fontFamily = font.cssFamily;
-      sampleEl.textContent = this._sampleText;
+      if (font.kind === 'local_vector' && isLoaded) {
+        this._renderVectorSample(font, sampleEl);
+      } else {
+        sampleEl.style.fontFamily = font.cssFamily;
+        sampleEl.textContent = this._sampleText;
+      }
 
       const actions = document.createElement('div');
       actions.className = 'font-card-actions';
@@ -543,6 +589,28 @@ export class FontStudioDialog {
         actions.appendChild(loadBtn);
       }
 
+      if (!font.builtin && font.vectorType === 'gfont') {
+        const svgBtn = document.createElement('button');
+        svgBtn.type = 'button';
+        svgBtn.className = 'btn btn-xs btn-ghost';
+        svgBtn.textContent = '导出 .svg';
+        svgBtn.addEventListener('click', async () => {
+          svgBtn.disabled = true;
+          svgBtn.textContent = '导出中...';
+          try {
+            const res = await this.fontLibrary.exportGfontAsSvgFont(font.id);
+            triggerDownloadText(res.fileName, res.svg);
+            this.callbacks.onToast?.(`已导出单线 SVG 字体：${res.fileName} (${res.glyphCount} 字)`, 'success');
+          } catch (err) {
+            this.callbacks.onToast?.(err.message, 'error');
+          } finally {
+            svgBtn.disabled = false;
+            svgBtn.textContent = '导出 .svg';
+          }
+        });
+        actions.appendChild(svgBtn);
+      }
+
       if (!font.builtin) {
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
@@ -560,5 +628,190 @@ export class FontStudioDialog {
       card.append(head, sampleEl, actions);
       grid.appendChild(card);
     }
+  }
+
+  _renderGfontQuickBar(importedEntries) {
+    const bar = this.dialog.querySelector('#fs-gfont-quick-bar');
+    if (!bar) return;
+    const gfontEntry = [...(importedEntries || [])].reverse().find((e) => e.vectorType === 'gfont');
+    if (!gfontEntry) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+
+    bar.classList.remove('hidden');
+    bar.innerHTML = '';
+
+    const meta = gfontEntry.gfontMeta || {};
+    const parts = [
+      `✒️ ${gfontEntry.name}`,
+      `v${meta.version ?? 1}`,
+      `${gfontEntry.glyphCount || 0} 字形`,
+      meta.totalStrokes ? `总 ${Number(meta.totalStrokes).toLocaleString()} 笔` : '',
+      meta.multiVariantGlyphs ? `${meta.multiVariantGlyphs} 个多变体` : '',
+      meta.cubicGlyphs ? `${meta.cubicGlyphs} 个曲线字` : '',
+      meta.parseMs != null ? `解析 ${meta.parseMs}ms` : '',
+    ].filter(Boolean);
+
+    const summary = document.createElement('div');
+    summary.className = 'gfont-quick-meta';
+    summary.textContent = parts.join(' · ');
+
+    const btnRow = document.createElement('div');
+    btnRow.className = 'inline-row wrap-row';
+
+    const defBtn = document.createElement('button');
+    defBtn.type = 'button';
+    defBtn.className = 'btn btn-xs btn-primary';
+    defBtn.textContent = '✓ 设为默认字体';
+    defBtn.addEventListener('click', async () => {
+      defBtn.disabled = true;
+      try {
+        await this.fontLibrary.ensureFontReady(gfontEntry.id, this._sampleText);
+        this.callbacks.onSetDefaultFont?.(gfontEntry.id);
+        this._renderCards();
+      } finally {
+        defBtn.disabled = false;
+      }
+    });
+    btnRow.appendChild(defBtn);
+
+    const selectedBox = this.callbacks.getSelectedBox?.() || null;
+    if (selectedBox && selectedBox.kind !== 'svg' && selectedBox.kind !== 'multisign') {
+      const boxBtn = document.createElement('button');
+      boxBtn.type = 'button';
+      boxBtn.className = 'btn btn-xs btn-ghost';
+      boxBtn.textContent = `用到「${selectedBox.name || '当前框'}」`;
+      boxBtn.addEventListener('click', async () => {
+        await this.fontLibrary.ensureFontReady(gfontEntry.id, selectedBox.text || this._sampleText);
+        this.callbacks.onApplyToSelectedBox?.(gfontEntry.id);
+        this._renderCards();
+      });
+      btnRow.appendChild(boxBtn);
+    }
+
+    const expBtn = document.createElement('button');
+    expBtn.type = 'button';
+    expBtn.className = 'btn btn-xs btn-ghost';
+    expBtn.textContent = '导出 SVG 字体 (.svg)';
+    expBtn.addEventListener('click', async () => {
+      expBtn.disabled = true;
+      try {
+        const res = await this.fontLibrary.exportGfontAsSvgFont(gfontEntry.id);
+        triggerDownloadText(res.fileName, res.svg);
+        this.callbacks.onToast?.(`已导出单线 SVG 字体：${res.fileName} (${res.glyphCount} 字)`, 'success');
+      } catch (err) {
+        this.callbacks.onToast?.(err.message, 'error');
+      } finally {
+        expBtn.disabled = false;
+      }
+    });
+    btnRow.appendChild(expBtn);
+
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'btn btn-xs btn-ghost';
+    viewBtn.textContent = '查看样张卡片';
+    viewBtn.addEventListener('click', () => {
+      this._activeFilter = 'local';
+      this.dialog.querySelectorAll('[data-fs-filter]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.fsFilter === 'local');
+      });
+      this.switchTab('all');
+      this._renderCards();
+    });
+    btnRow.appendChild(viewBtn);
+
+    bar.append(summary, btnRow);
+  }
+
+  _renderVectorSample(font, sampleEl) {
+    const vecMap = this.fontLibrary.getVectorGlyphMap(font.id);
+    if (!vecMap) {
+      sampleEl.style.fontFamily = font.cssFamily;
+      sampleEl.textContent = this._sampleText;
+      return;
+    }
+
+    const svgNs = 'http://www.w3.org/2000/svg';
+    sampleEl.classList.add('is-vector-sample');
+    sampleEl.innerHTML = '';
+
+    if (vecMap.isGfont && typeof vecMap.renderSampleSvg === 'function') {
+      const sampleRes = vecMap.renderSampleSvg(this._sampleText, {
+        strokeWidth: 30,
+        padding: 120,
+        lineHeight: 1150,
+      });
+      const svg = document.createElementNS(svgNs, 'svg');
+      svg.setAttribute('class', 'font-card-svg-sample');
+      svg.setAttribute('viewBox', `0 0 ${sampleRes.width} ${sampleRes.height}`);
+      svg.setAttribute('preserveAspectRatio', 'xMinYMid meet');
+      svg.setAttribute('aria-label', `${font.name} 单线笔顺样张`);
+
+      const g = document.createElementNS(svgNs, 'g');
+      g.setAttribute('fill', 'none');
+      g.setAttribute('stroke', 'currentColor');
+      g.setAttribute('stroke-width', '30');
+      g.setAttribute('stroke-linecap', 'round');
+      g.setAttribute('stroke-linejoin', 'round');
+
+      for (let i = 0; i < sampleRes.strokes.length; i++) {
+        const p = document.createElementNS(svgNs, 'path');
+        p.setAttribute('d', sampleRes.strokes[i].d);
+        g.appendChild(p);
+      }
+      svg.appendChild(g);
+      sampleEl.appendChild(svg);
+      return;
+    }
+
+    // 兼容离线 .svg / .json 单线字库的内联预览
+    const chars = Array.from(String(this._sampleText || ''));
+    const valid = chars.some((ch) => ch !== ' ' && vecMap.has(ch));
+    const displayChars = valid
+      ? chars.slice(0, 14)
+      : Array.from(vecMap.keys())
+          .filter((k) => k && k !== ' ')
+          .slice(0, 12);
+
+    const svg = document.createElementNS(svgNs, 'svg');
+    svg.setAttribute('class', 'font-card-svg-sample');
+    svg.setAttribute('preserveAspectRatio', 'xMinYMid meet');
+
+    let cursorX = 0.1;
+    const g = document.createElementNS(svgNs, 'g');
+    g.setAttribute('fill', 'none');
+    g.setAttribute('stroke', 'currentColor');
+    g.setAttribute('stroke-width', '0.06');
+    g.setAttribute('stroke-linecap', 'round');
+    g.setAttribute('stroke-linejoin', 'round');
+
+    for (const ch of displayChars) {
+      if (ch === ' ') {
+        cursorX += 0.45;
+        continue;
+      }
+      const glyph = vecMap.get(ch);
+      if (!glyph) {
+        cursorX += 0.45;
+        continue;
+      }
+      for (const stroke of glyph.strokes || []) {
+        if (!stroke || stroke.length < 2) continue;
+        const d = stroke
+          .map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${(cursorX + pt.x).toFixed(3)} ${(pt.y + 0.1).toFixed(3)}`)
+          .join(' ');
+        const p = document.createElementNS(svgNs, 'path');
+        p.setAttribute('d', d);
+        g.appendChild(p);
+      }
+      cursorX += Math.max(0.3, Number(glyph.width || 1));
+    }
+
+    svg.setAttribute('viewBox', `0 0 ${Math.max(2, cursorX + 0.1).toFixed(2)} 1.25`);
+    svg.appendChild(g);
+    sampleEl.appendChild(svg);
   }
 }

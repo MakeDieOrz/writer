@@ -118,9 +118,12 @@ function layoutParagraphsToVisualLines({
 }) {
   const paragraphs = String(text || '').split(/\r?\n/);
   const visualLines = [];
+  const charCounts = new Map();
 
   const measureChar = (c) => {
-    const glyph = fontEngine.getGlyph(c, layoutConfig);
+    const occ = charCounts.get(c) || 0;
+    charCounts.set(c, occ + 1);
+    const glyph = fontEngine.getGlyph(c, layoutConfig, occ);
     const w = (glyph.width ?? 0.9) * fontSize;
     return { char: c, glyph, width: w };
   };
@@ -493,8 +496,11 @@ function typesetMultiSignElement({
       skewDeg,
       tpsStrength,
     };
+    const charCounts = new Map();
     const glyphs = Array.from(key).map((ch) => {
-      const glyph = fontEngine.getGlyph(ch, itemConfig);
+      const occ = charCounts.get(ch) || 0;
+      charCounts.set(ch, occ + 1);
+      const glyph = fontEngine.getGlyph(ch, itemConfig, occ);
       const gw = (glyph.width ?? 0.9) * fontSize;
       return { char: ch, glyph, width: gw };
     });

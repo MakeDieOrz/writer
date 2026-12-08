@@ -256,13 +256,37 @@ export class FontEngine {
     if (loadTasks.length > 0) {
       await Promise.all(loadTasks);
     }
+
+    // 对 local_vector（如 3500 字规模的 .gfont / 自定义字库）中未收录的生僻汉字，预拉取标准笔顺中线作为兜底
+    if (this.fontLibrary) {
+      const missingMedianChars = [];
+      for (const job of list) {
+        const cfg = job.config || {};
+        const fontId = this.resolveFontId(cfg);
+        const font = this.fontLibrary.getFontById(fontId);
+        if (font?.kind !== 'local_vector') continue;
+        const vecMap = this.fontLibrary.getVectorGlyphMap(font.id);
+        for (const c of Array.from(String(job.text || ''))) {
+          if (
+            isCjkChar(c) &&
+            !vecMap?.has(c) &&
+            !(cfg.usePersonalGlyphs !== false && this.personalGlyphs.has(c))
+          ) {
+            missingMedianChars.push(c);
+          }
+        }
+      }
+      if (missingMedianChars.length > 0) {
+        await prefetchHanziChars(missingMedianChars, onProgress);
+      }
+    }
   }
 
   async prepareText(text, config, onProgress) {
     return this.prepareJobs([{ text, config }], onProgress);
   }
 
-  getGlyph(char, config = {}) {
+  getGlyph(char, config = {}, occurrenceIndex = 0) {
     if (char === ' ' || char === '\u3000') {
       return { width: char === '\u3000' ? 1.0 : 0.42, strokes: [] };
     }
@@ -284,7 +308,9 @@ export class FontEngine {
       if (font.kind === 'local_vector') {
         const vecMap = this.fontLibrary.getVectorGlyphMap(font.id);
         if (vecMap?.has(char)) {
-          return vecMap.get(char);
+          return typeof vecMap.getVariant === 'function'
+            ? vecMap.getVariant(char, occurrenceIndex)
+            : vecMap.get(char);
         }
         if (hasHersheyGlyph(char)) return getHersheyGlyph(char);
         if (isCjkChar(char)) {

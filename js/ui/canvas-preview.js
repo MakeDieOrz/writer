@@ -290,12 +290,17 @@ export class CanvasPreview {
         return;
       }
 
-      const file = e.dataTransfer?.files?.[0];
+      const files = Array.from(e.dataTransfer?.files || []);
+      const file = files[0];
       if (!file) {
         this.render();
         return;
       }
-      if (/\.svg$/i.test(file.name) || file.type === 'image/svg+xml') {
+      const gfontFiles = files.filter((f) => /\.gfont$/i.test(f.name));
+      if (gfontFiles.length > 0) {
+        e.preventDefault();
+        this.callbacks.onDropGfontFiles?.(gfontFiles);
+      } else if (/\.svg$/i.test(file.name) || file.type === 'image/svg+xml') {
         e.preventDefault();
         this.callbacks.onDropSvgFile?.(file, mmX, mmY);
       } else if (file.type.startsWith('image/')) {

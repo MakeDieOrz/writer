@@ -1206,6 +1206,34 @@ dialog.modal::backdrop {
   white-space: nowrap;
 }
 
+.font-card-sample.is-vector-sample {
+  padding: 5px 8px;
+}
+
+.font-card-svg-sample {
+  width: 100%;
+  height: 40px;
+  display: block;
+  color: var(--text);
+}
+
+.gfont-quick-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gfont-quick-meta {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
 .font-card-actions {
   display: flex;
   flex-wrap: wrap;
