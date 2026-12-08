@@ -196,6 +196,51 @@ export function createReceiptDemoBoxes() {
 }
 
 /**
+ * 在 A4 纸张上生成多签名网格排版（每个签名框默认 fontId: 'auto'，自动匹配签字人 KV 绑定字体）。
+ */
+export function createA4MultiSignDemoBoxes(namesList, options = {}) {
+  const names =
+    Array.isArray(namesList) && namesList.length > 0
+      ? namesList.map((n) => String(n).trim()).filter(Boolean)
+      : ['张三', '李四', '王五', '赵六', '钱七', '孙八', '周九', '吴十'];
+
+  const paperW = Number(options.paperWidthMm || 210);
+  const paperH = Number(options.paperHeightMm || 297);
+  const cols = Math.max(1, Math.min(4, Number(options.cols || 2)));
+  const fontSizeMm = Math.max(4, Math.min(28, Number(options.fontSizeMm || 11)));
+  const marginX = 20;
+  const marginTop = 26;
+  const colGap = 12;
+  const cellW = Math.max(30, Math.round(((paperW - marginX * 2 - colGap * (cols - 1)) / cols) * 10) / 10);
+  const rows = Math.max(1, Math.ceil(names.length / cols));
+  const availH = Math.max(40, paperH - marginTop - 20);
+  const rowStep = Math.min(34, Math.max(fontSizeMm * 1.9, Math.floor((availH / rows) * 10) / 10));
+  const boxH = Math.max(fontSizeMm * 1.45, Math.min(24, rowStep - 6));
+
+  return names.map((name, idx) => {
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    return {
+      id: `sign_${idx + 1}_${Date.now().toString(36).slice(-3)}`,
+      name: `签名 ${idx + 1}`,
+      text: name,
+      fontId: 'auto',
+      xMm: Math.round((marginX + c * (cellW + colGap)) * 10) / 10,
+      yMm: Math.round((marginTop + r * rowStep) * 10) / 10,
+      widthMm: cellW,
+      heightMm: Math.round(boxH * 10) / 10,
+      fontSizeMm,
+      charSpacingMm: Math.round(fontSizeMm * 0.08 * 10) / 10,
+      lineHeightMm: Math.round(fontSizeMm * 1.35 * 10) / 10,
+      align: 'center',
+      wrap: false,
+      locked: false,
+      visible: true,
+    };
+  });
+}
+
+/**
  * 将阿拉伯数字金额转换为人民币中文大写（如 1280.5 -> 壹仟贰佰捌拾元伍角整）。
  */
 export function numberToChineseRmb(amount) {

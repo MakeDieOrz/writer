@@ -29,6 +29,7 @@ function placeGlyphStrokes(glyph, boxX, boxY, boxW, boxH, layoutConfig, rng) {
   const angleJitter = Number(layoutConfig.angleJitterDeg || 0); // 0..12 deg
   const baselineJitter = Number(layoutConfig.baselineJitterMm || 0); // 0..2.5 mm
   const strokeNoise = Number(layoutConfig.strokeNoiseMm || 0); // 0..0.35 mm
+  const skewTan = Math.tan(((Number(layoutConfig.skewDeg || 0)) * Math.PI) / 180);
 
   const deformedStrokes = deformNormalizedStrokes(glyph.strokes || [], layoutConfig, rng);
 
@@ -48,7 +49,8 @@ function placeGlyphStrokes(glyph, boxX, boxY, boxW, boxH, layoutConfig, rng) {
     const pts = [];
     for (let i = 0; i < stroke.length; i++) {
       const p = stroke[i];
-      const rawX = boxX + p.x * boxH;
+      const skewedX = skewTan !== 0 ? p.x + (0.5 - p.y) * skewTan : p.x;
+      const rawX = boxX + skewedX * boxH;
       const rawY = boxY + p.y * boxH;
       const rx = (rawX - cx) * scaleFactor;
       const ry = (rawY - cy) * scaleFactor;
@@ -212,12 +214,163 @@ function layoutParagraphsToVisualLines({
 }
 
 /**
- * 自由文本框套打排版（PPT 模式 / 收据套打模式）。
+ * 解析自由文本框生效的字体或签名配置：
+ * 优先级：文本框显式指定 > 签字人 KV 精准匹配 > 已录制整段签名 > 全局默认字体。
  */
-function typesetFreeformPage({ textBoxes, widthMm, heightMm, guides, layoutConfig, fontEngine, rng }) {
+export function resolveBoxFontBinding(box, layoutConfig = {}, signerBindings = [], fontEngine = null) {
+  const globalFontId = fontEngine?.resolveFontId(layoutConfig) || layoutConfig.defaultFontId || 'medians:hanzi';
+  const getFontName = (id) => fontEngine?.fontLibrary?.getFontById(id)?.name || id;
+
+  const explicit = box?.fontId;
+  if (explicit && explicit !== 'auto') {
+    if (explicit.startsWith('sig:')) {
+      const sigName = explicit.slice(4);
+      const sig = fontEngine?.getSignature?.(sigName);
+      if (sig) {
+        return {
+          type: 'signature',
+          signatureName: sigName,
+          signature: sig,
+          fontId: globalFontId,
+          skewDeg: 0,
+          sizeScale: 1,
+          tpsStrength: layoutConfig.tpsStrength,
+          source: 'box',
+          label: `✍️${sigName}`,
+        };
+      }
+    }
+    return {
+      type: 'font',
+      fontId: explicit,
+      skewDeg: 0,
+      sizeScale: 1,
+      tpsStrength: layoutConfig.tpsStrength,
+      source: 'box',
+      label: getFontName(explicit),
+    };
+  }
+
+  const trimmed = String(box?.text || '').trim();
+  if (trimmed && Array.isArray(signerBindings)) {
+    const rule = signerBindings.find((b) => String(b?.key || '').trim() === trimmed);
+    if (rule) {
+      if (rule.useSignature && fontEngine?.hasSignature?.(trimmed)) {
+        return {
+          type: 'signature',
+          signatureName: trimmed,
+          signature: fontEngine.getSignature(trimmed),
+          fontId: rule.fontId || globalFontId,
+          skewDeg: Number(rule.skewDeg || 0),
+          sizeScale: Number(rule.sizeScale || 1),
+          tpsStrength: rule.tpsStrength ?? layoutConfig.tpsStrength,
+          source: 'kv',
+          label: `KV:✍️${trimmed}`,
+        };
+      }
+      const fid = rule.fontId && rule.fontId !== 'auto' ? rule.fontId : globalFontId;
+      return {
+        type: 'font',
+        fontId: fid,
+        skewDeg: Number(rule.skewDeg || 0),
+        sizeScale: Number(rule.sizeScale || 1),
+        tpsStrength: rule.tpsStrength ?? layoutConfig.tpsStrength,
+        source: 'kv',
+        label: `KV:${getFontName(fid)}`,
+      };
+    }
+  }
+
+  if (trimmed && fontEngine?.hasSignature?.(trimmed)) {
+    return {
+      type: 'signature',
+      signatureName: trimmed,
+      signature: fontEngine.getSignature(trimmed),
+      fontId: globalFontId,
+      skewDeg: 0,
+      sizeScale: 1,
+      tpsStrength: layoutConfig.tpsStrength,
+      source: 'signature',
+      label: `✍️${trimmed}`,
+    };
+  }
+
+  return {
+    type: 'font',
+    fontId: globalFontId,
+    skewDeg: 0,
+    sizeScale: 1,
+    tpsStrength: layoutConfig.tpsStrength,
+    source: 'global',
+    label: getFontName(globalFontId),
+  };
+}
+
+function placeRecordedSignature(signature, box, boxLayoutConfig, rng) {
+  const aspect = Math.max(0.5, Number(signature.aspectRatio || 2.5));
+  const rawStrokes = signature.strokes || [];
+  if (rawStrokes.length === 0) return [];
+
+  // 归一化到 [0..1] 后做轻微平滑/TPS形变，再恢复宽高比放入框内
+  const unitStrokes = rawStrokes.map((s) => s.map((p) => ({ x: p.x / aspect, y: p.y })));
+  const deformed = deformNormalizedStrokes(
+    unitStrokes,
+    {
+      ...boxLayoutConfig,
+      tpsStrength: Math.min(0.45, Number(boxLayoutConfig.tpsStrength ?? 0.25) * 0.7),
+    },
+    rng
+  );
+
+  const innerW = Math.max(6, box.widthMm * 0.92);
+  const innerH = Math.max(4, box.heightMm * 0.88);
+  const scaleH = Math.min(innerH, innerW / aspect);
+  const targetW = scaleH * aspect;
+  const targetH = scaleH;
+
+  let originX = box.xMm + (box.widthMm - innerW) / 2;
+  if (box.align === 'center') {
+    originX = box.xMm + (box.widthMm - targetW) / 2;
+  } else if (box.align === 'right') {
+    originX = box.xMm + box.widthMm - targetW - (box.widthMm - innerW) / 2;
+  }
+  const originY = box.yMm + (box.heightMm - targetH) / 2;
+  const skewTan = Math.tan(((Number(boxLayoutConfig.skewDeg || 0)) * Math.PI) / 180);
+
+  const placed = [];
+  for (const stroke of deformed) {
+    if (!stroke || stroke.length < 2) continue;
+    const pts = [];
+    for (const p of stroke) {
+      const sx = p.x * aspect + (0.5 - p.y) * skewTan;
+      const nx = originX + sx * scaleH;
+      const ny = originY + p.y * scaleH;
+      if (Number.isFinite(nx) && Number.isFinite(ny)) {
+        pts.push({ x: nx, y: ny });
+      }
+    }
+    if (pts.length >= 2) placed.push(pts);
+  }
+  return placed;
+}
+
+/**
+ * 自由文本框套打排版（PPT 模式 / 收据套打 / A4 多签名模式）。
+ */
+function typesetFreeformPage({
+  textBoxes,
+  widthMm,
+  heightMm,
+  guides,
+  layoutConfig,
+  signerBindings,
+  fontEngine,
+  rng,
+}) {
   const strokes = [];
   let charCount = 0;
   const boxes = Array.isArray(textBoxes) ? textBoxes : [];
+  const enrichedBoxes = [];
 
   // 按视觉从上到下、从左到右排序发射笔画，缩短空驶路径
   const sorted = [...boxes]
@@ -228,10 +381,31 @@ function typesetFreeformPage({ textBoxes, widthMm, heightMm, guides, layoutConfi
     });
 
   const spacingJitter = Number(layoutConfig.spacingJitterMm || 0);
+  const resolvedMap = new Map();
 
   for (const box of sorted) {
+    const binding = resolveBoxFontBinding(box, layoutConfig, signerBindings, fontEngine);
+    resolvedMap.set(box.id, binding);
     if (!box.text || !box.text.trim()) continue;
-    const fontSize = Math.max(2, Number(box.fontSizeMm || 5));
+
+    const boxLayoutConfig = {
+      ...layoutConfig,
+      fontId: binding.fontId,
+      skewDeg: binding.skewDeg,
+      tpsStrength: binding.tpsStrength ?? layoutConfig.tpsStrength,
+    };
+
+    if (binding.type === 'signature' && binding.signature) {
+      const sigStrokes = placeRecordedSignature(binding.signature, box, boxLayoutConfig, rng);
+      for (const pts of sigStrokes) {
+        strokes.push({ points: pts, char: box.text.trim(), charIndex: charCount, boxId: box.id });
+      }
+      charCount += Array.from(box.text.trim()).length;
+      continue;
+    }
+
+    const baseFontSize = Math.max(2, Number(box.fontSizeMm || 5));
+    const fontSize = Math.max(2, baseFontSize * (binding.sizeScale || 1));
     const charSpacing = Number(box.charSpacingMm ?? 0.5);
     const lineHeight = Math.max(fontSize * 1.05, Number(box.lineHeightMm || fontSize * 1.4));
     const align = box.align || 'left';
@@ -243,7 +417,7 @@ function typesetFreeformPage({ textBoxes, widthMm, heightMm, guides, layoutConfi
       charSpacing,
       indentEnabled: false,
       wrap: box.wrap !== false,
-      layoutConfig,
+      layoutConfig: boxLayoutConfig,
       fontEngine,
     });
 
@@ -268,7 +442,7 @@ function typesetFreeformPage({ textBoxes, widthMm, heightMm, guides, layoutConfi
           lineTopY,
           item.width,
           fontSize,
-          layoutConfig,
+          boxLayoutConfig,
           rng
         );
         for (const pts of placed) {
@@ -283,13 +457,22 @@ function typesetFreeformPage({ textBoxes, widthMm, heightMm, guides, layoutConfi
     }
   }
 
+  for (const b of boxes) {
+    const binding = resolvedMap.get(b.id) || resolveBoxFontBinding(b, layoutConfig, signerBindings, fontEngine);
+    enrichedBoxes.push({
+      ...b,
+      resolvedFontLabel: binding.label,
+      resolvedSource: binding.source,
+    });
+  }
+
   return [
     {
       pageIndex: 0,
       widthMm,
       heightMm,
       guides,
-      textBoxes: boxes.map((b) => ({ ...b })),
+      textBoxes: enrichedBoxes,
       strokes,
       charCount,
       bounds: computePageBounds(strokes, widthMm, heightMm, boxes),
@@ -300,7 +483,7 @@ function typesetFreeformPage({ textBoxes, widthMm, heightMm, guides, layoutConfi
 /**
  * 对文本、自由文本框或已导入 SVG 进行分页排版。
  */
-export function typesetDocument({ text, textBoxes, svgData, layoutConfig, fontEngine }) {
+export function typesetDocument({ text, textBoxes, svgData, layoutConfig, signerBindings, fontEngine }) {
   const { widthMm, heightMm } = resolvePaperDimensions(layoutConfig);
   const guides = buildPageGuides(layoutConfig, widthMm, heightMm);
   const rng = mulberry32(Number(layoutConfig.randomSeed || 2026));
@@ -312,6 +495,7 @@ export function typesetDocument({ text, textBoxes, svgData, layoutConfig, fontEn
       heightMm,
       guides,
       layoutConfig,
+      signerBindings,
       fontEngine,
       rng,
     });

@@ -1,0 +1,419 @@
+import { enableLightDismiss } from './settings-dialog.js';
+
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!n) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * 字体库管理弹窗：
+ * 1) 全部字体可视化预览卡片（支持筛选、搜索、实时样张试写、设为全局默认 / 应用到当前文本框）
+ * 2) 本地字体文件 / 整个文件夹离线导入（IndexedDB 持久化缓存）
+ * 3) GitHub Raw 直链添加与公开 GitHub 仓库字体目录懒加载扫描
+ */
+export class FontStudioDialog {
+  constructor(dialog, fontLibrary, callbacks = {}) {
+    this.dialog = dialog;
+    this.fontLibrary = fontLibrary;
+    this.callbacks = callbacks;
+
+    this._activeTab = 'all';
+    this._activeFilter = 'all';
+    this._searchQuery = '';
+    this._sampleText = '张三 · 签名笔迹测试 2026';
+    this._scannedItems = [];
+    this._scanFilterText = '';
+
+    enableLightDismiss(dialog);
+    this._bind();
+  }
+
+  open(initialTab = 'all') {
+    this.switchTab(initialTab);
+    this._renderCards();
+    this._updateLocalStats();
+    this.dialog.showModal();
+  }
+
+  switchTab(tabName) {
+    this._activeTab = tabName;
+    this.dialog.querySelectorAll('[data-fs-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.fsTab === tabName);
+    });
+    this.dialog.querySelectorAll('[data-fs-panel]').forEach((panel) => {
+      panel.classList.toggle('hidden', panel.dataset.fsPanel !== tabName);
+    });
+  }
+
+  _bind() {
+    this.dialog.querySelector('#fs-close-btn').addEventListener('click', () => this.dialog.close());
+
+    this.dialog.querySelectorAll('[data-fs-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.switchTab(btn.dataset.fsTab);
+        if (btn.dataset.fsTab === 'all') this._renderCards();
+        if (btn.dataset.fsTab === 'local') this._updateLocalStats();
+      });
+    });
+
+    this.dialog.querySelectorAll('[data-fs-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._activeFilter = btn.dataset.fsFilter;
+        this.dialog.querySelectorAll('[data-fs-filter]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        this._renderCards();
+      });
+    });
+
+    this.dialog.querySelector('#fs-search').addEventListener('input', (e) => {
+      this._searchQuery = e.target.value.trim().toLowerCase();
+      this._renderCards();
+    });
+
+    this.dialog.querySelector('#fs-sample-input').addEventListener('input', (e) => {
+      this._sampleText = e.target.value || '张三 · 签名笔迹测试';
+      this._renderCards();
+    });
+
+    // ---- 本地文件 & 文件夹导入 ----
+    const handleLocalFiles = async (fileList) => {
+      if (!fileList || fileList.length === 0) return;
+      const statusEl = this.dialog.querySelector('#fs-local-status');
+      statusEl.textContent = '正在校验并写入本地 IndexedDB...';
+      const res = await this.fontLibrary.importLocalFiles(fileList, (done, total, name) => {
+        statusEl.textContent = `正在导入 (${done}/${total})：${name}`;
+      });
+      if (res.totalMatched === 0) {
+        statusEl.textContent = '未检测到 .ttf / .otf / .woff / .woff2 / .svg / .json 字体文件';
+        this.callbacks.onToast?.('未检测到可用字体文件', 'warning');
+        return;
+      }
+      const errNote = res.failed.length > 0 ? `，跳过 ${res.failed.length} 个无效文件` : '';
+      statusEl.textContent = `已导入 ${res.imported.length} 款字体并离线缓存到浏览器${errNote}`;
+      this._updateLocalStats();
+      this._renderCards();
+      this.callbacks.onLibraryChanged?.();
+      this.callbacks.onToast?.(`成功离线导入 ${res.imported.length} 款字体`, 'success');
+    };
+
+    this.dialog.querySelector('#fs-local-files-input').addEventListener('change', (e) => {
+      handleLocalFiles(e.target.files);
+      e.target.value = '';
+    });
+
+    this.dialog.querySelector('#fs-local-dir-input').addEventListener('change', (e) => {
+      handleLocalFiles(e.target.files);
+      e.target.value = '';
+    });
+
+    const dropzone = this.dialog.querySelector('#fs-dropzone');
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer?.files?.length) {
+        handleLocalFiles(e.dataTransfer.files);
+      }
+    });
+
+    this.dialog.querySelector('#fs-clear-cache-btn').addEventListener('click', async () => {
+      await this.fontLibrary.clearAllCustomBinaryCaches();
+      this._updateLocalStats();
+      this._renderCards();
+      this.callbacks.onLibraryChanged?.();
+      this.callbacks.onToast?.('已清空远程字体本地二进制缓存', 'info');
+    });
+
+    // ---- GitHub URL 添加 & 仓库扫描 ----
+    const addRemoteUrl = async (preload) => {
+      const urlInput = this.dialog.querySelector('#fs-url-input');
+      const nameInput = this.dialog.querySelector('#fs-url-name');
+      const url = urlInput.value.trim();
+      if (!url) return this.callbacks.onToast?.('请输入 GitHub Raw / CDN 字体链接', 'warning');
+      try {
+        if (preload) {
+          this.callbacks.onToast?.('正在下载并缓存远程字体...', 'info');
+        }
+        const entry = await this.fontLibrary.addRemoteFontUrl(url, nameInput.value, { preload });
+        urlInput.value = '';
+        nameInput.value = '';
+        this._renderCards();
+        this.callbacks.onLibraryChanged?.();
+        this.callbacks.onToast?.(
+          preload ? `已下载并启用字体「${entry.name}」` : `已添加「${entry.name}」到远程字库（按需懒加载）`,
+          'success'
+        );
+      } catch (err) {
+        this.callbacks.onToast?.(err.message, 'error');
+      }
+    };
+
+    this.dialog.querySelector('#fs-url-add-btn').addEventListener('click', () => addRemoteUrl(false));
+    this.dialog.querySelector('#fs-url-preload-btn').addEventListener('click', () => addRemoteUrl(true));
+
+    this.dialog.querySelectorAll('[data-gh-repo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.dialog.querySelector('#fs-repo-input').value = btn.dataset.ghRepo;
+        this.dialog.querySelector('#fs-repo-scan-btn').click();
+      });
+    });
+
+    this.dialog.querySelector('#fs-scan-filter').addEventListener('input', (e) => {
+      this._scanFilterText = e.target.value.trim().toLowerCase();
+      this._renderScanResults();
+    });
+
+    this.dialog.querySelector('#fs-repo-scan-btn').addEventListener('click', async () => {
+      const repoInput = this.dialog.querySelector('#fs-repo-input').value.trim();
+      const branch = this.dialog.querySelector('#fs-repo-branch').value.trim();
+      const token = this.dialog.querySelector('#fs-repo-token').value.trim();
+      const statusEl = this.dialog.querySelector('#fs-repo-status');
+      const scanBtn = this.dialog.querySelector('#fs-repo-scan-btn');
+
+      if (!repoInput) {
+        this.callbacks.onToast?.('请输入 GitHub 仓库地址或 owner/repo', 'warning');
+        return;
+      }
+
+      scanBtn.disabled = true;
+      statusEl.textContent = '正在扫描仓库目录（仅拉取文件名清单，不下载大文件）...';
+      try {
+        this._scannedItems = await this.fontLibrary.scanGitHubRepo(repoInput, { branch, token });
+        statusEl.textContent = `扫描到 ${this._scannedItems.length} 个字体文件（可按需单个加入或批量加入目录）`;
+        this._renderScanResults();
+      } catch (err) {
+        this._scannedItems = [];
+        this._renderScanResults();
+        statusEl.textContent = `扫描失败：${err.message}`;
+        this.callbacks.onToast?.(err.message, 'error');
+      } finally {
+        scanBtn.disabled = false;
+      }
+    });
+
+    this.dialog.querySelector('#fs-scan-add-all-btn').addEventListener('click', () => {
+      const filtered = this._getFilteredScanItems();
+      if (filtered.length === 0) return;
+      const added = this.fontLibrary.addScannedRemoteFonts(filtered);
+      this._renderCards();
+      this._renderScanResults();
+      this.callbacks.onLibraryChanged?.();
+      this.callbacks.onToast?.(`已将 ${added.length} 款远程字体加入字库目录（使用时再自动下载）`, 'success');
+    });
+  }
+
+  _updateLocalStats() {
+    const st = this.fontLibrary.getStats();
+    const el = this.dialog.querySelector('#fs-local-status');
+    if (el && !el.textContent.includes('已导入')) {
+      el.textContent = `当前字库共 ${st.total} 款：内置 ${st.builtinCount} · 本地导入 ${st.localCount} · GitHub 远程 ${st.githubCount}`;
+    }
+  }
+
+  _getFilteredScanItems() {
+    if (!this._scanFilterText) return this._scannedItems;
+    return this._scannedItems.filter(
+      (it) =>
+        it.name.toLowerCase().includes(this._scanFilterText) ||
+        it.path.toLowerCase().includes(this._scanFilterText)
+    );
+  }
+
+  _renderScanResults() {
+    const listEl = this.dialog.querySelector('#fs-scan-list');
+    const addAllBtn = this.dialog.querySelector('#fs-scan-add-all-btn');
+    const items = this._getFilteredScanItems();
+    addAllBtn.disabled = items.length === 0;
+    listEl.innerHTML = '';
+
+    if (items.length === 0) {
+      listEl.innerHTML = '<div class="muted-cell">暂无匹配的字体文件，请输入公开仓库如 wordshub/free-font 后点击扫描</div>';
+      return;
+    }
+
+    const existingUrls = new Set(this.fontLibrary.getCustomFonts().map((f) => f.rawUrl));
+    for (const item of items.slice(0, 120)) {
+      const row = document.createElement('div');
+      row.className = 'scan-row';
+
+      const info = document.createElement('div');
+      info.className = 'scan-info';
+      const title = document.createElement('div');
+      title.className = 'scan-name';
+      title.textContent = item.name;
+      const meta = document.createElement('div');
+      meta.className = 'scan-meta mono';
+      meta.textContent = `${item.path}${item.sizeBytes ? ' · ' + formatBytes(item.sizeBytes) : ''}`;
+      info.append(title, meta);
+
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = 'btn btn-xs btn-ghost';
+      const already = existingUrls.has(item.rawUrl);
+      actBtn.textContent = already ? '✓ 已在库中' : '+ 加入目录';
+      actBtn.disabled = already;
+      actBtn.addEventListener('click', () => {
+        this.fontLibrary.addScannedRemoteFonts([item]);
+        actBtn.textContent = '✓ 已在库中';
+        actBtn.disabled = true;
+        this._renderCards();
+        this.callbacks.onLibraryChanged?.();
+        this.callbacks.onToast?.(`已添加「${item.name}」到字库目录`, 'success');
+      });
+
+      row.append(info, actBtn);
+      listEl.appendChild(row);
+    }
+  }
+
+  _renderCards() {
+    const grid = this.dialog.querySelector('#fs-card-grid');
+    grid.innerHTML = '';
+
+    const defaultFontId = this.callbacks.getDefaultFontId?.() || 'medians:hanzi';
+    const selectedBox = this.callbacks.getSelectedBox?.() || null;
+
+    const list = this.fontLibrary.getAllFonts().filter((f) => {
+      if (this._activeFilter === 'builtin' && !f.builtin) return false;
+      if (this._activeFilter === 'local' && !f.kind.startsWith('local_')) return false;
+      if (this._activeFilter === 'github' && f.kind !== 'github_remote') return false;
+      if (this._activeFilter === 'cached' && !f.cached && !f.builtin) return false;
+      if (this._searchQuery) {
+        const hay = `${f.name} ${f.tag || ''} ${f.fileName || ''}`.toLowerCase();
+        if (!hay.includes(this._searchQuery)) return false;
+      }
+      return true;
+    });
+
+    if (list.length === 0) {
+      grid.innerHTML = '<div class="muted-cell">当前筛选条件下暂无字体</div>';
+      return;
+    }
+
+    for (const font of list) {
+      const card = document.createElement('div');
+      const isDefault = font.id === defaultFontId;
+      const isLoaded = this.fontLibrary.isLoaded(font.id);
+      card.className = `font-card${isDefault ? ' is-default' : ''}`;
+
+      const head = document.createElement('div');
+      head.className = 'font-card-head';
+      const titleWrap = document.createElement('div');
+      const nameEl = document.createElement('div');
+      nameEl.className = 'font-card-name';
+      nameEl.textContent = font.name;
+      const badgeRow = document.createElement('div');
+      badgeRow.className = 'font-card-badges';
+      const tagPill = document.createElement('span');
+      tagPill.className = 'mini-pill';
+      tagPill.textContent = font.tag || font.kind;
+      badgeRow.appendChild(tagPill);
+
+      const statePill = document.createElement('span');
+      statePill.className = `mini-pill ${isLoaded || font.cached ? 'pill-ok' : 'pill-lazy'}`;
+      statePill.textContent = isLoaded ? '已就绪' : font.cached ? '本地缓存' : '按需加载';
+      badgeRow.appendChild(statePill);
+
+      if (font.sizeBytes) {
+        const sz = document.createElement('span');
+        sz.className = 'mini-pill';
+        sz.textContent = formatBytes(font.sizeBytes);
+        badgeRow.appendChild(sz);
+      }
+      titleWrap.append(nameEl, badgeRow);
+      head.appendChild(titleWrap);
+
+      const sampleEl = document.createElement('div');
+      sampleEl.className = 'font-card-sample';
+      sampleEl.style.fontFamily = font.cssFamily;
+      sampleEl.textContent = this._sampleText;
+
+      const actions = document.createElement('div');
+      actions.className = 'font-card-actions';
+
+      const setDefBtn = document.createElement('button');
+      setDefBtn.type = 'button';
+      setDefBtn.className = `btn btn-xs ${isDefault ? 'btn-primary is-active' : 'btn-primary'}`;
+      setDefBtn.textContent = isDefault ? '✓ 默认' : '设为默认';
+      setDefBtn.addEventListener('click', async () => {
+        setDefBtn.disabled = true;
+        try {
+          await this.fontLibrary.ensureFontReady(font.id, this._sampleText);
+          this.callbacks.onSetDefaultFont?.(font.id);
+          this._renderCards();
+        } catch (err) {
+          this.callbacks.onToast?.(err.message, 'error');
+        } finally {
+          setDefBtn.disabled = false;
+        }
+      });
+      actions.appendChild(setDefBtn);
+
+      if (selectedBox) {
+        const applyBoxBtn = document.createElement('button');
+        applyBoxBtn.type = 'button';
+        applyBoxBtn.className = 'btn btn-xs btn-ghost';
+        applyBoxBtn.textContent = `用到「${selectedBox.name || '选中框'}」`;
+        applyBoxBtn.addEventListener('click', async () => {
+          applyBoxBtn.disabled = true;
+          try {
+            await this.fontLibrary.ensureFontReady(font.id, selectedBox.text || this._sampleText);
+            this.callbacks.onApplyToSelectedBox?.(font.id);
+            this._renderCards();
+          } catch (err) {
+            this.callbacks.onToast?.(err.message, 'error');
+          } finally {
+            applyBoxBtn.disabled = false;
+          }
+        });
+        actions.appendChild(applyBoxBtn);
+      }
+
+      if (!isLoaded) {
+        const loadBtn = document.createElement('button');
+        loadBtn.type = 'button';
+        loadBtn.className = 'btn btn-xs btn-ghost';
+        loadBtn.textContent = '加载预览';
+        loadBtn.addEventListener('click', async () => {
+          loadBtn.disabled = true;
+          loadBtn.textContent = '加载中...';
+          try {
+            await this.fontLibrary.ensureFontReady(font.id, this._sampleText);
+            this._renderCards();
+            this.callbacks.onLibraryChanged?.();
+          } catch (err) {
+            loadBtn.textContent = '重试';
+            loadBtn.disabled = false;
+            this.callbacks.onToast?.(err.message, 'error');
+          }
+        });
+        actions.appendChild(loadBtn);
+      }
+
+      if (!font.builtin) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-xs btn-danger';
+        delBtn.textContent = '移除';
+        delBtn.addEventListener('click', async () => {
+          await this.fontLibrary.removeCustomFont(font.id);
+          this._renderCards();
+          this.callbacks.onLibraryChanged?.();
+          this.callbacks.onToast?.(`已移除字体「${font.name}」`, 'info');
+        });
+        actions.appendChild(delBtn);
+      }
+
+      card.append(head, sampleEl, actions);
+      grid.appendChild(card);
+    }
+  }
+}

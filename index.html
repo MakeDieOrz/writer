@@ -3,19 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Grbl_ESP32 Web Writer — 收据套打 · 写字排版 · 矢量控制工作台</title>
+  <title>Grbl_ESP32 Web Writer — 收据套打 · 多签名KV字库 · 写字机控制台</title>
   <link
     rel="icon"
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EG%3C/text%3E%3C/svg%3E"
   />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Liu+Jian+Mao+Cao&family=Long+Cang&family=Ma+Shan+Zheng&family=ZCOOL+XiaoWei&display=swap"
-    rel="stylesheet"
-  />
-  <link rel="stylesheet" href="./css/style.css?v=20261208r2" />
+  <link rel="stylesheet" href="./css/style.css?v=20261208r3" />
 </head>
 <body>
   <!-- 顶部主控制栏 -->
@@ -75,17 +69,24 @@
     <!-- 左栏：内容/收据文本框、底图模板、字体、纸张、机器与抬笔 -->
     <aside class="panel panel-left">
       <div class="panel-tabs">
-        <button type="button" class="tab-btn active" data-left-tab="typeset">排版与套打</button>
-        <button type="button" class="tab-btn" data-left-tab="machine">机器与抬笔</button>
+        <button type="button" class="tab-btn active" data-left-tab="typeset">排版套打</button>
+        <button type="button" class="tab-btn" data-left-tab="fonts">字库与签名</button>
+        <button type="button" class="tab-btn" data-left-tab="machine">机器设置</button>
       </div>
 
       <!-- Tab 1: 排版与套打 -->
       <div class="panel-body" data-left-panel="typeset">
+        <!-- 场景快捷切换分段栏 -->
+        <div class="scene-bar">
+          <button id="quick-receipt-btn" type="button" class="btn btn-xs btn-primary" title="一键切换 190×93mm 三联收据套打模式">🧾 三联收据</button>
+          <button id="quick-multisign-btn" type="button" class="btn btn-xs btn-ghost" title="一键生成 A4 多签字人 KV 混排模板">✍️ A4多签名</button>
+          <button id="quick-note-btn" type="button" class="btn btn-xs btn-ghost" title="切换到常规 A4 横线文本排版">📝 长文本</button>
+        </div>
+
         <section class="card">
           <div class="card-head">
             <span class="card-title">模板与纸张</span>
             <div class="card-actions">
-              <button id="quick-receipt-btn" type="button" class="btn btn-xs btn-primary" title="一键切换 190×93mm 三联收据套打模式">🧾 收据模式</button>
               <label class="checkbox-inline">
                 <input id="show-guides" type="checkbox" checked />
                 <span>参考框</span>
@@ -227,7 +228,7 @@
         <!-- 自由文本框 / 收据套打面板（freeform 模式下显示） -->
         <section id="freeform-panel" class="card hidden">
           <div class="card-head">
-            <span class="card-title">收据字段 / 自由文本框</span>
+            <span class="card-title">自由文本框（收据 / 多签名）</span>
             <div class="card-actions">
               <button id="add-box-btn" type="button" class="btn btn-xs btn-primary">+ 新建框</button>
               <button id="demo-receipt-btn" type="button" class="btn btn-xs btn-ghost">收据示例</button>
@@ -241,6 +242,7 @@
               导入模板
               <input id="import-tpl-input" type="file" accept=".json,application/json" hidden />
             </label>
+            <button id="go-kv-tab-btn" type="button" class="btn btn-xs btn-ghost" title="跳转到签字人 KV 与批量多签名">👤 签字KV</button>
           </div>
 
           <!-- 快捷填单列表 -->
@@ -275,6 +277,11 @@
                 <span>文本内容</span>
                 <textarea id="box-text" rows="2"></textarea>
               </label>
+              <label class="field full-span">
+                <span>独立字体 / 签名绑定</span>
+                <select id="box-font-id"></select>
+              </label>
+              <div id="box-resolved-font-hint" class="resolved-pill full-span"></div>
               <label class="field">
                 <span>X (mm)</span>
                 <input id="box-x" type="number" step="0.5" />
@@ -391,50 +398,16 @@
           <div class="helper-text">可上传收据拍照/扫描图或直接拖入画布，仅作对齐参考，不会输出 G-code。</div>
         </section>
 
-        <!-- 矢量单线字体与个人录字 -->
+        <!-- 仿手写形变（TPS + 曲线平滑） & 快捷字库入口 -->
         <section class="card">
           <div class="card-head">
-            <span class="card-title">矢量单线字体</span>
-            <button id="open-recorder-btn" type="button" class="btn btn-xs btn-ghost">✍️ 录制手写字</button>
-          </div>
-          <div class="form-grid">
-            <label class="field">
-              <span>字体方案</span>
-              <select id="font-mode">
-                <option value="hanzi_medians">在线汉字中线 + Hershey (规范笔顺)</option>
-                <option value="web_handwriting">开源中文手写字体 (马善政 / 龙藏 / 草书)</option>
-                <option value="system_skeleton">离线系统字体骨架 (无需网络)</option>
-                <option value="custom_json">自定义单线 JSON 字体</option>
-              </select>
-            </label>
-            <label id="web-font-field" class="field hidden">
-              <span>选择开源手写字体</span>
-              <select id="web-font-select"></select>
-            </label>
-            <label id="sys-font-field" class="field hidden">
-              <span>系统字体族</span>
-              <input id="sys-font-family" type="text" value='"KaiTi", "STKaiti", "Kaiti SC", serif' />
-            </label>
-            <div id="custom-font-field" class="field hidden">
-              <span>导入 JSON 字体</span>
-              <label class="btn btn-sm btn-ghost file-btn">
-                选择单线 JSON 文件
-                <input id="import-font-input" type="file" accept=".json,application/json" hidden />
-              </label>
+            <span class="card-title">手写自然度（TPS 形变）</span>
+            <div class="card-actions">
+              <button id="open-font-studio-shortcut-btn" type="button" class="btn btn-xs btn-ghost">📚 字体库</button>
+              <button id="reroll-seed-btn" type="button" class="btn btn-xs btn-ghost">重随机</button>
             </div>
-            <label class="checkbox-inline">
-              <input id="use-personal-glyphs" type="checkbox" checked />
-              <span>优先使用我录制的手写字/数字 (<span id="personal-glyph-count">0</span>字)</span>
-            </label>
           </div>
-        </section>
-
-        <!-- 手写自然度 & 借鉴炽写 TPS 形变 -->
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title">仿手写形变（TPS + 曲线平滑）</span>
-            <button id="reroll-seed-btn" type="button" class="btn btn-xs btn-ghost">重随机</button>
-          </div>
+          <div id="typeset-font-status" class="helper-text">默认字体：<span id="val-default-font-name" style="font-weight:600">规范汉字中线</span></div>
           <div class="form-row-checks">
             <label class="checkbox-inline">
               <input id="stroke-smooth" type="checkbox" checked />
@@ -466,7 +439,92 @@
         </section>
       </div>
 
-      <!-- Tab 2: 机器与抬笔配置 -->
+      <!-- Tab 2: 字库管理与签字人 KV 映射 -->
+      <div class="panel-body hidden" data-left-panel="fonts">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">全局字库与个人签名</span>
+            <button id="open-font-studio-btn" type="button" class="btn btn-xs btn-primary">📚 管理字体库</button>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>页面全局默认字体（未单独绑定时使用）</span>
+              <select id="global-font-select"></select>
+            </label>
+            <div id="font-pool-summary" class="resolved-pill">内置 17 款字体 · 支持本地目录与 GitHub 仓库</div>
+            <label class="checkbox-inline">
+              <input id="use-personal-glyphs" type="checkbox" checked />
+              <span>优先使用录制的单字覆盖 (<span id="personal-glyph-count">0</span>字)</span>
+            </label>
+          </div>
+          <div class="inline-row wrap-row">
+            <button id="open-recorder-btn" type="button" class="btn btn-sm btn-ghost" style="flex:1">✍️ 录制连笔签名 / 单字</button>
+          </div>
+        </section>
+
+        <!-- 签字人 KV 映射表 -->
+        <section id="signer-kv-card" class="card">
+          <div class="card-head">
+            <span class="card-title">签字人 KV 字体映射（A → 甲字体）</span>
+            <div class="card-actions">
+              <button id="demo-kv-btn" type="button" class="btn btn-xs btn-ghost">示例</button>
+              <button id="export-kv-btn" type="button" class="btn btn-xs btn-ghost">导出</button>
+              <label class="btn btn-xs btn-ghost file-btn">
+                导入
+                <input id="import-kv-input" type="file" accept=".json,application/json" hidden />
+              </label>
+            </div>
+          </div>
+
+          <div class="kv-add-bar">
+            <input id="kv-add-key" type="text" class="input-sm" placeholder="姓名如 陈晨" />
+            <select id="kv-add-font" class="select-sm"></select>
+            <button id="kv-add-btn" type="button" class="btn btn-xs btn-primary">+ 绑定</button>
+          </div>
+
+          <div id="signer-kv-list" class="kv-list"></div>
+          <div class="helper-text">当自由文本框内容等于左侧姓名且绑定为“自动”时，自动套用对应字体、倾角或已录制的连笔签名。</div>
+        </section>
+
+        <!-- A4 批量多签名排版生成器 -->
+        <section id="batch-sign-card" class="card">
+          <div class="card-head">
+            <span class="card-title">⚡ A4 批量多签名生成器</span>
+          </div>
+          <label class="field">
+            <span>每行输入一个签字人姓名</span>
+            <textarea id="batch-sign-names" rows="4" placeholder="每行一个名字...">张三
+李四
+王五
+赵六
+钱七
+孙八
+周九
+吴十</textarea>
+          </label>
+          <div class="form-grid two-col">
+            <label class="field">
+              <span>每行列数</span>
+              <select id="batch-sign-cols">
+                <option value="1">1 列</option>
+                <option value="2" selected>2 列</option>
+                <option value="3">3 列</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>签名字号 (mm)</span>
+              <input id="batch-sign-size" type="number" min="5" max="26" step="0.5" value="11" />
+            </label>
+          </div>
+          <label class="checkbox-inline">
+            <input id="batch-sign-auto-assign" type="checkbox" checked />
+            <span>未绑定的人名自动分配不同手写字体到 KV</span>
+          </label>
+          <button id="batch-sign-generate-btn" type="button" class="btn btn-sm btn-primary">⚡ 生成 A4 多签名排版</button>
+        </section>
+      </div>
+
+      <!-- Tab 3: 机器与抬笔配置 -->
       <div class="panel-body hidden" data-left-panel="machine">
         <section class="card">
           <div class="card-head">
@@ -819,13 +877,43 @@
     </div>
   </dialog>
 
-  <!-- 弹窗 4: 个人手写字库 / 签名录制器 -->
-  <dialog id="recorder-dialog" class="modal">
+  <!-- 弹窗 4: 个人连笔签名 / 单字手写录制器 -->
+  <dialog id="recorder-dialog" class="modal modal-wide">
     <div class="modal-head">
-      <h2>个人手写字库 / 签名录制器（单线轨迹）</h2>
+      <h2>个人笔迹录制器（连笔签名 &amp; 单字覆盖）</h2>
       <button id="rec-close-btn" type="button" class="btn btn-icon">✕</button>
     </div>
-    <div class="modal-body">
+    <div class="panel-tabs">
+      <button type="button" class="tab-btn active" data-rec-mode="signature">✍️ 连笔签名录制（推荐）</button>
+      <button type="button" class="tab-btn" data-rec-mode="char">🔤 单字笔迹覆盖</button>
+    </div>
+
+    <!-- 签名模式 -->
+    <div class="modal-body" data-rec-panel="signature">
+      <div class="sig-rec-wrap">
+        <div class="inline-row wrap-row">
+          <label class="field" style="flex:1;min-width:180px">
+            <span>签字人姓名（保存后自动加入/关联 KV 映射）</span>
+            <input id="rec-sig-name" type="text" class="input-sm" value="张三" placeholder="输入签字人姓名..." />
+          </label>
+          <div id="rec-sig-chips" class="sig-chips-row"></div>
+        </div>
+
+        <canvas id="rec-sig-pad" width="460" height="170" class="rec-sig-pad"></canvas>
+
+        <div class="inline-row wrap-row">
+          <button id="rec-sig-undo-btn" type="button" class="btn btn-sm btn-ghost">撤销一笔</button>
+          <button id="rec-sig-clear-btn" type="button" class="btn btn-sm btn-ghost">清空重签</button>
+          <button id="rec-sig-del-btn" type="button" class="btn btn-sm btn-danger">删除此签名</button>
+          <div class="spacer"></div>
+          <button id="rec-sig-save-btn" type="button" class="btn btn-sm btn-primary">保存并绑定到该人名</button>
+        </div>
+        <div id="rec-sig-status" class="helper-text"></div>
+      </div>
+    </div>
+
+    <!-- 单字模式 -->
+    <div class="modal-body hidden" data-rec-panel="char">
       <div class="rec-layout">
         <div class="rec-pad-col">
           <canvas id="rec-pad" width="280" height="280" class="rec-pad"></canvas>
@@ -861,31 +949,138 @@
     </div>
   </dialog>
 
+  <!-- 弹窗 5: 字体库管理中心（内置手写体 / 本地离线目录 / GitHub Raw & 仓库扫描） -->
+  <dialog id="font-studio-dialog" class="modal modal-wide">
+    <div class="modal-head">
+      <h2>手写字体库中心（在线开源 / 本地目录离线 / GitHub 仓库）</h2>
+      <button id="fs-close-btn" type="button" class="btn btn-icon">✕</button>
+    </div>
+    <div class="panel-tabs">
+      <button type="button" class="tab-btn active" data-fs-tab="all">🎨 全部字体预览</button>
+      <button type="button" class="tab-btn" data-fs-tab="local">📁 本地文件 / 文件夹离线导入</button>
+      <button type="button" class="tab-btn" data-fs-tab="github">🌐 GitHub Raw 与仓库扫描</button>
+    </div>
+
+    <!-- Tab A: 全部字体预览 -->
+    <div class="modal-scroll" data-fs-panel="all">
+      <div class="fs-toolbar">
+        <input id="fs-search" type="search" class="input-sm" placeholder="搜索字体名称或风格..." />
+        <input id="fs-sample-input" type="text" class="input-sm" value="张三 · 签名笔迹测试 2026" placeholder="试写样张文字..." />
+      </div>
+      <div class="fs-filter-row">
+        <button type="button" class="pill-btn active" data-fs-filter="all">全部字体</button>
+        <button type="button" class="pill-btn" data-fs-filter="builtin">内置精选</button>
+        <button type="button" class="pill-btn" data-fs-filter="local">本地离线</button>
+        <button type="button" class="pill-btn" data-fs-filter="github">GitHub 远程</button>
+        <button type="button" class="pill-btn" data-fs-filter="cached">已缓存就绪</button>
+      </div>
+      <div id="fs-card-grid" class="font-grid"></div>
+    </div>
+
+    <!-- Tab B: 本地离线导入 -->
+    <div class="modal-body hidden" data-fs-panel="local">
+      <div id="fs-dropzone" class="dropzone">
+        <div class="dropzone-title">将字体文件拖放到此处，或点击下方按钮选择文件 / 整个字体文件夹</div>
+        <div class="dropzone-sub">纯浏览器本地 FontFace 读取并写入 IndexedDB，不上传、不入仓库、断网可用。支持 .ttf / .otf / .woff / .woff2 / 单线 .svg / .json</div>
+        <div class="inline-row wrap-row" style="justify-content:center;margin-top:8px">
+          <label class="btn btn-sm btn-primary file-btn">
+            选择单个 / 多个字体文件
+            <input id="fs-local-files-input" type="file" accept=".ttf,.otf,.woff,.woff2,.svg,.json" multiple hidden />
+          </label>
+          <label class="btn btn-sm btn-ghost file-btn">
+            📂 选择整个字体目录
+            <input id="fs-local-dir-input" type="file" webkitdirectory directory multiple hidden />
+          </label>
+          <button id="fs-clear-cache-btn" type="button" class="btn btn-sm btn-ghost">清理远程二进制缓存</button>
+        </div>
+      </div>
+      <div id="fs-local-status" class="resolved-pill" style="margin-top:10px"></div>
+    </div>
+
+    <!-- Tab C: GitHub Raw 与仓库扫描 -->
+    <div class="modal-scroll hidden" data-fs-panel="github">
+      <div class="card" style="margin-bottom:10px">
+        <div class="card-head">
+          <span class="card-title">方式 1：直接添加单个 GitHub / CDN Raw 字体直链</span>
+        </div>
+        <div class="form-grid two-col">
+          <label class="field full-span">
+            <span>字体直链 URL（支持 github.com/blob、raw.githubusercontent.com、cdn.jsdelivr.net/gh）</span>
+            <input id="fs-url-input" type="text" class="mono" placeholder="https://raw.githubusercontent.com/user/repo/main/fonts/MyHandwriting.ttf" />
+          </label>
+          <label class="field">
+            <span>自定义显示名称（可选）</span>
+            <input id="fs-url-name" type="text" placeholder="留空则自动取文件名" />
+          </label>
+          <div class="field" style="justify-content:flex-end">
+            <div class="inline-row">
+              <button id="fs-url-add-btn" type="button" class="btn btn-sm btn-ghost" style="flex:1">加入目录（按需下）</button>
+              <button id="fs-url-preload-btn" type="button" class="btn btn-sm btn-primary" style="flex:1">立即下载缓存</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">方式 2：扫描公开 GitHub 仓库 / 目录字体清单（零流量扫目录）</span>
+          <div class="card-actions">
+            <button type="button" class="btn btn-xs btn-ghost" data-gh-repo="lxgw/LxgwWenKai">lxgw/LxgwWenKai</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-gh-repo="wordshub/free-font">wordshub/free-font</button>
+          </div>
+        </div>
+        <div class="form-grid two-col">
+          <label class="field">
+            <span>仓库或子目录（如 owner/repo 或 github.com/.../tree/main/fonts）</span>
+            <input id="fs-repo-input" type="text" class="mono" placeholder="wordshub/free-font" />
+          </label>
+          <label class="field">
+            <span>分支名（留空自动探测）</span>
+            <input id="fs-repo-branch" type="text" class="mono" placeholder="自动" />
+          </label>
+          <label class="field full-span">
+            <span>可选 GitHub只读 Token（遇 API 匿名限流 403 时填写）</span>
+            <input id="fs-repo-token" type="password" class="mono" placeholder="ghp_...（可留空，不保存）" />
+          </label>
+        </div>
+        <div class="inline-row wrap-row">
+          <button id="fs-repo-scan-btn" type="button" class="btn btn-sm btn-primary">🔍 扫描字体清单</button>
+          <input id="fs-scan-filter" type="search" class="input-sm" placeholder="筛选扫描结果..." style="flex:1" />
+          <button id="fs-scan-add-all-btn" type="button" class="btn btn-sm btn-ghost" disabled>全部加入目录</button>
+        </div>
+        <div id="fs-repo-status" class="helper-text">仅读取仓库文件列表（跳过 Git LFS 指针自动识别），使用某个字体时再单文件按需下载并写入浏览器缓存。</div>
+        <div id="fs-scan-list" class="scan-list"></div>
+      </div>
+    </div>
+  </dialog>
+
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261208r2",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r2",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r2",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r2",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r2",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r2",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r2",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r2",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r2",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r2",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r2",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261208r2",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r2",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r2",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r2",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r2",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r2",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r2",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r2"
+      "./js/app.js": "./js/app.js?v=20261208r3",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r3",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r3",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r3",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r3",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r3",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r3",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r3",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r3",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r3",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r3",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r3",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261208r3",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r3",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r3",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r3",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r3",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r3",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r3",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r3",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r3"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261208r2"></script>
+  <script type="module" src="./js/app.js?v=20261208r3"></script>
 </body>
 </html>

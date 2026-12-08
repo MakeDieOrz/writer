@@ -6,34 +6,157 @@ const PRESET_GROUPS = {
 };
 
 /**
- * 个人手写字库 / 签名录制器弹窗。
- * 用户可用鼠标/触控板/手写笔直接在米字格内单线书写数字、大写金额或个人签名，保存后即刻覆盖主画布排版。
+ * 双模式个人手写录制弹窗：
+ * 1) 连笔签名录制（signature）：宽画板一笔或多笔录入某签字人的整段签名，自动绑定 KV 映射
+ * 2) 单字笔迹覆盖（char）：280×280 米字格录制单个数字/汉字，全局优先替换
  */
 export class GlyphRecorderDialog {
-  constructor(dialog, fontEngine, onChange, onToast) {
+  constructor(dialog, fontEngine, callbacks = {}, onToast = null) {
     this.dialog = dialog;
     this.fontEngine = fontEngine;
-    this.onChange = onChange;
+    if (typeof callbacks === 'function') {
+      this.callbacks = { onCharChange: callbacks };
+    } else {
+      this.callbacks = callbacks || {};
+    }
     this.onToast = onToast;
 
+    this._mode = 'signature';
+
+    // 单字模式状态
     this.canvas = dialog.querySelector('#rec-pad');
     this.ctx = this.canvas.getContext('2d');
     this.charInput = dialog.querySelector('#rec-char-input');
     this.chipsEl = dialog.querySelector('#rec-chips');
     this.statusEl = dialog.querySelector('#rec-status');
-
     this.currentChar = '0';
-    this.strokes = []; // Array<Array<{x, y}>> 像素坐标 0..300
-    this._drawing = false;
-    this._activeStroke = null;
+    this.strokes = [];
     this._activeGroup = 'digits';
+
+    // 签名模式状态
+    this.sigCanvas = dialog.querySelector('#rec-sig-pad');
+    this.sigCtx = this.sigCanvas.getContext('2d');
+    this.sigNameInput = dialog.querySelector('#rec-sig-name');
+    this.sigChipsEl = dialog.querySelector('#rec-sig-chips');
+    this.sigStatusEl = dialog.querySelector('#rec-sig-status');
+    this.sigStrokes = [];
 
     enableLightDismiss(dialog);
     this._bind();
   }
 
+  _bindPadPointer(canvas, getStrokes, onUpdate) {
+    let drawing = false;
+    let activeStroke = null;
+    const toLocal = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = canvas.width / rect.width;
+      const sy = canvas.height / rect.height;
+      return {
+        x: Math.max(0, Math.min(canvas.width, (e.clientX - rect.left) * sx)),
+        y: Math.max(0, Math.min(canvas.height, (e.clientY - rect.top) * sy)),
+      };
+    };
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      drawing = true;
+      activeStroke = [toLocal(e)];
+      getStrokes().push(activeStroke);
+      canvas.setPointerCapture(e.pointerId);
+      onUpdate();
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drawing || !activeStroke) return;
+      const pt = toLocal(e);
+      const last = activeStroke[activeStroke.length - 1];
+      if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 2.5) {
+        activeStroke.push(pt);
+        onUpdate();
+      }
+    });
+
+    const finish = (e) => {
+      if (!drawing) return;
+      drawing = false;
+      if (activeStroke && activeStroke.length < 2) {
+        const p = activeStroke[0];
+        activeStroke.push({ x: p.x + 1.5, y: p.y + 1.5 });
+      }
+      activeStroke = null;
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      onUpdate();
+    };
+    canvas.addEventListener('pointerup', finish);
+    canvas.addEventListener('pointercancel', finish);
+  }
+
   _bind() {
     this.dialog.querySelector('#rec-close-btn').addEventListener('click', () => this.dialog.close());
+
+    this.dialog.querySelectorAll('[data-rec-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => this.switchMode(btn.dataset.recMode));
+    });
+
+    // ---- 签名模式事件 ----
+    this._bindPadPointer(
+      this.sigCanvas,
+      () => this.sigStrokes,
+      () => this._renderSigPad()
+    );
+
+    this.sigNameInput.addEventListener('input', () => {
+      this._loadSignaturePreview(this.sigNameInput.value.trim(), false);
+    });
+
+    this.dialog.querySelector('#rec-sig-undo-btn').addEventListener('click', () => {
+      if (this.sigStrokes.length > 0) {
+        this.sigStrokes.pop();
+        this._renderSigPad();
+      }
+    });
+
+    this.dialog.querySelector('#rec-sig-clear-btn').addEventListener('click', () => {
+      this.sigStrokes = [];
+      this._renderSigPad();
+    });
+
+    this.dialog.querySelector('#rec-sig-save-btn').addEventListener('click', () => {
+      const name = this.sigNameInput.value.trim();
+      if (!name) return this.onToast?.('请输入签字人姓名（作为 KV 匹配键）', 'warning');
+      if (this.sigStrokes.length === 0) return this.onToast?.('请先在签名区手写签名', 'warning');
+
+      const sig = this._normalizeSignature(this.sigStrokes);
+      this.fontEngine.setSignature(name, sig);
+      this._renderSigChips();
+      this._updateSigStatus(name);
+      this.callbacks.onSignatureSaved?.(name, sig);
+      this.onToast?.(`已保存并绑定「${name}」连笔签名`, 'success');
+    });
+
+    this.dialog.querySelector('#rec-sig-del-btn').addEventListener('click', () => {
+      const name = this.sigNameInput.value.trim();
+      if (!name) return;
+      this.fontEngine.deleteSignature(name);
+      this.sigStrokes = [];
+      this._renderSigPad();
+      this._renderSigChips();
+      this._updateSigStatus(name);
+      this.callbacks.onSignatureDeleted?.(name);
+      this.onToast?.(`已删除「${name}」的连笔签名`, 'info');
+    });
+
+    // ---- 单字模式事件 ----
+    this._bindPadPointer(
+      this.canvas,
+      () => this.strokes,
+      () => this._renderPad()
+    );
 
     this.dialog.querySelectorAll('[data-rec-group]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -66,16 +189,16 @@ export class GlyphRecorderDialog {
 
     this.dialog.querySelector('#rec-save-btn').addEventListener('click', () => {
       const ch = Array.from(this.charInput.value.trim())[0] || this.currentChar;
-      if (!ch) return this.onToast('请输入要录制的字符', 'warning');
-      if (this.strokes.length === 0) return this.onToast('请先在米字格内书写至少一笔', 'warning');
+      if (!ch) return this.onToast?.('请输入要录制的字符', 'warning');
+      if (this.strokes.length === 0) return this.onToast?.('请先在米字格内书写至少一笔', 'warning');
 
-      const glyph = this._normalizeStrokes(this.strokes);
+      const glyph = this._normalizeCharStrokes(this.strokes);
       this.fontEngine.setPersonalGlyph(ch, glyph);
       this.currentChar = ch;
       this._renderChips();
       this._updateStatus();
-      this.onChange?.();
-      this.onToast(`已保存手写字符「${ch}」`, 'success');
+      this.callbacks.onCharChange?.();
+      this.onToast?.(`已保存手写字符「${ch}」`, 'success');
     });
 
     this.dialog.querySelector('#rec-del-btn').addEventListener('click', () => {
@@ -86,8 +209,8 @@ export class GlyphRecorderDialog {
       this._renderPad();
       this._renderChips();
       this._updateStatus();
-      this.onChange?.();
-      this.onToast(`已清除手写字符「${ch}」`, 'info');
+      this.callbacks.onCharChange?.();
+      this.onToast?.(`已清除手写字符「${ch}」`, 'info');
     });
 
     this.dialog.querySelector('#rec-export-btn').addEventListener('click', () => {
@@ -109,68 +232,177 @@ export class GlyphRecorderDialog {
         const txt = await file.text();
         const cnt = this.fontEngine.importPersonalGlyphsJson(txt);
         this.selectChar(this.currentChar);
-        this.onChange?.();
-        this.onToast(`成功导入 ${cnt} 个个人手写字符`, 'success');
+        this.callbacks.onCharChange?.();
+        this.onToast?.(`成功导入 ${cnt} 个个人手写字符`, 'success');
       } catch (err) {
-        this.onToast(`导入失败：${err.message}`, 'error');
+        this.onToast?.(`导入失败：${err.message}`, 'error');
       }
     });
+  }
 
-    // 画板指针事件
-    const toLocal = (e) => {
-      const rect = this.canvas.getBoundingClientRect();
-      const scaleX = this.canvas.width / rect.width;
-      const scaleY = this.canvas.height / rect.height;
-      return {
-        x: Math.max(0, Math.min(this.canvas.width, (e.clientX - rect.left) * scaleX)),
-        y: Math.max(0, Math.min(this.canvas.height, (e.clientY - rect.top) * scaleY)),
-      };
-    };
-
-    this.canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      this._drawing = true;
-      const pt = toLocal(e);
-      this._activeStroke = [pt];
-      this.strokes.push(this._activeStroke);
-      this.canvas.setPointerCapture(e.pointerId);
-      this._renderPad();
+  switchMode(mode) {
+    this._mode = mode;
+    this.dialog.querySelectorAll('[data-rec-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.recMode === mode);
     });
-
-    this.canvas.addEventListener('pointermove', (e) => {
-      if (!this._drawing || !this._activeStroke) return;
-      const pt = toLocal(e);
-      const last = this._activeStroke[this._activeStroke.length - 1];
-      if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
-        this._activeStroke.push(pt);
-        this._renderPad();
-      }
+    this.dialog.querySelectorAll('[data-rec-panel]').forEach((p) => {
+      p.classList.toggle('hidden', p.dataset.recPanel !== mode);
     });
-
-    const finishStroke = (e) => {
-      if (!this._drawing) return;
-      this._drawing = false;
-      if (this._activeStroke && this._activeStroke.length < 2) {
-        // 单击点按，生成一个微短线段保证落笔成点
-        const p = this._activeStroke[0];
-        this._activeStroke.push({ x: p.x + 1.5, y: p.y + 1.5 });
-      }
-      this._activeStroke = null;
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-      this._renderPad();
-    };
-    this.canvas.addEventListener('pointerup', finishStroke);
-    this.canvas.addEventListener('pointercancel', finishStroke);
+    if (mode === 'signature') {
+      this._renderSigChips();
+      this._renderSigPad();
+      this._updateSigStatus(this.sigNameInput.value.trim());
+    } else {
+      this.selectChar(this.currentChar);
+    }
   }
 
   open(initialChar = '0') {
     this.selectChar(initialChar);
+    this.switchMode('char');
     this.dialog.showModal();
   }
+
+  openSignature(signerName = '') {
+    const clean = String(signerName || '').trim() || this.fontEngine.listSignatures()[0] || '张三';
+    this.sigNameInput.value = clean;
+    this._loadSignaturePreview(clean, true);
+    this.switchMode('signature');
+    this.dialog.showModal();
+  }
+
+  _loadSignaturePreview(name, overwriteBlank = true) {
+    const saved = this.fontEngine.getSignature(name);
+    const padH = this.sigCanvas.height;
+    const padW = this.sigCanvas.width;
+    const innerH = padH * 0.72;
+    const marginY = (padH - innerH) / 2;
+
+    if (saved && Array.isArray(saved.strokes)) {
+      const targetW = Math.min(padW * 0.84, innerH * saved.aspectRatio);
+      const actualH = targetW / saved.aspectRatio;
+      const ox = (padW - targetW) / 2;
+      const oy = (padH - actualH) / 2;
+      this.sigStrokes = saved.strokes.map((pts) =>
+        pts.map((p) => ({
+          x: ox + p.x * actualH,
+          y: oy + p.y * actualH,
+        }))
+      );
+    } else if (overwriteBlank) {
+      this.sigStrokes = [];
+    }
+    this._renderSigChips();
+    this._renderSigPad();
+    this._updateSigStatus(name);
+  }
+
+  _updateSigStatus(name) {
+    const count = this.fontEngine.personalSignatures.size;
+    const has = name && this.fontEngine.hasSignature(name);
+    this.sigStatusEl.textContent = name
+      ? `「${name}」${has ? '已保存连笔签名（可在 KV 映射中直接启用）' : '尚未录制连笔签名'} · 签名库共 ${count} 人`
+      : `签名库共 ${count} 人`;
+  }
+
+  _renderSigChips() {
+    const names = Array.from(
+      new Set(['张三', '李四', '王五', '赵六', ...this.fontEngine.listSignatures()])
+    );
+    const active = this.sigNameInput.value.trim();
+    this.sigChipsEl.innerHTML = '';
+    for (const n of names) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sig-pill';
+      if (n === active) btn.classList.add('active');
+      if (this.fontEngine.hasSignature(n)) btn.classList.add('recorded');
+      btn.textContent = n;
+      btn.addEventListener('click', () => {
+        this.sigNameInput.value = n;
+        this._loadSignaturePreview(n, true);
+      });
+      this.sigChipsEl.appendChild(btn);
+    }
+  }
+
+  _normalizeSignature(rawPixelStrokes) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const valid = rawPixelStrokes.filter((s) => s.length >= 2);
+    for (const s of valid) {
+      for (const p of s) {
+        minX = Math.min(minX, p.x);
+        minY = Math.min(minY, p.y);
+        maxX = Math.max(maxX, p.x);
+        maxY = Math.max(maxY, p.y);
+      }
+    }
+    const w = Math.max(12, maxX - minX);
+    const h = Math.max(12, maxY - minY);
+    const aspectRatio = Math.max(0.5, Math.min(6.5, w / h));
+    const strokes = valid.map((s) =>
+      s.map((p) => ({
+        x: Number(((p.x - minX) / h).toFixed(4)),
+        y: Number(((p.y - minY) / h).toFixed(4)),
+      }))
+    );
+    return { aspectRatio: Number(aspectRatio.toFixed(3)), strokes };
+  }
+
+  _renderSigPad() {
+    const ctx = this.sigCtx;
+    const w = this.sigCanvas.width;
+    const h = this.sigCanvas.height;
+    const isDark = document.documentElement.dataset.theme === 'dark';
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = isDark ? '#0e141d' : '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+
+    // 签名基线与参考框
+    ctx.save();
+    ctx.strokeStyle = isDark ? 'rgba(148,163,184,0.2)' : 'rgba(148,163,184,0.36)';
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(18, 16, w - 36, h - 32);
+    ctx.beginPath();
+    ctx.moveTo(24, h * 0.72);
+    ctx.lineTo(w - 24, h * 0.72);
+    ctx.stroke();
+    ctx.restore();
+
+    if (this.sigStrokes.length === 0) {
+      ctx.save();
+      ctx.fillStyle = isDark ? 'rgba(148,163,184,0.28)' : 'rgba(100,116,139,0.28)';
+      ctx.font = '13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`在此手写「${this.sigNameInput.value.trim() || '签字人'}」的连笔签名`, w / 2, h / 2);
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.strokeStyle = isDark ? '#38bdf8' : '#0f172a';
+    ctx.lineWidth = 2.8;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const s of this.sigStrokes) {
+      if (s.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(s[0].x, s[0].y);
+      for (let i = 1; i < s.length; i++) ctx.lineTo(s[i].x, s[i].y);
+      ctx.stroke();
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath();
+      ctx.arc(s[0].x, s[0].y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---- 单字模式绘制与归一化 ----
 
   selectChar(ch) {
     this.currentChar = ch;
@@ -216,7 +448,7 @@ export class GlyphRecorderDialog {
     }
   }
 
-  _normalizeStrokes(rawPixelStrokes) {
+  _normalizeCharStrokes(rawPixelStrokes) {
     const padSize = this.canvas.width;
     const boxSize = padSize * 0.78;
     const pad = (padSize - boxSize) / 2;
@@ -235,7 +467,6 @@ export class GlyphRecorderDialog {
         })
       );
 
-    // 数字或窄符号自适应较窄的进位宽度，汉字保留约 0.95~1.0
     const spanX = Number.isFinite(minX) ? Math.max(0.28, maxX - minX + 0.16) : 0.9;
     const width = Math.min(1.05, Math.max(0.36, spanX));
     return { width, strokes };
@@ -251,7 +482,6 @@ export class GlyphRecorderDialog {
     ctx.fillStyle = isDark ? '#0e141d' : '#ffffff';
     ctx.fillRect(0, 0, w, h);
 
-    // 米字格底纹
     const margin = w * 0.11;
     const inner = w - margin * 2;
     ctx.save();
@@ -271,7 +501,6 @@ export class GlyphRecorderDialog {
     ctx.stroke();
     ctx.restore();
 
-    // 若当前画布空白，绘制淡色描红参考字
     if (this.strokes.length === 0 && this.currentChar) {
       ctx.save();
       ctx.fillStyle = isDark ? 'rgba(148,163,184,0.14)' : 'rgba(15,23,42,0.08)';
@@ -282,7 +511,6 @@ export class GlyphRecorderDialog {
       ctx.restore();
     }
 
-    // 绘制已录入笔画（含起笔绿色圆点，方便确认单线走向）
     ctx.save();
     ctx.strokeStyle = isDark ? '#38bdf8' : '#0f172a';
     ctx.lineWidth = 3;
@@ -293,11 +521,8 @@ export class GlyphRecorderDialog {
       if (s.length < 2) continue;
       ctx.beginPath();
       ctx.moveTo(s[0].x, s[0].y);
-      for (let i = 1; i < s.length; i++) {
-        ctx.lineTo(s[i].x, s[i].y);
-      }
+      for (let i = 1; i < s.length; i++) ctx.lineTo(s[i].x, s[i].y);
       ctx.stroke();
-
       ctx.fillStyle = '#10b981';
       ctx.beginPath();
       ctx.arc(s[0].x, s[0].y, 3.5, 0, Math.PI * 2);

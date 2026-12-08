@@ -185,3 +185,79 @@ function splitSvgPathData(d) {
   }
   return parts;
 }
+
+/**
+ * 解析标准单线 SVG 字体（<font><font-face .../><glyph unicode="..." d="..."/></font>）。
+ * 将每个字形转为 0..1 归一化笔画列表（Map<char, { width, strokes }>）。
+ */
+export function parseSvgFont(svgText) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgText, 'image/svg+xml');
+  const fontEl = doc.querySelector('font');
+  const glyphEls = Array.from(doc.querySelectorAll('glyph[unicode][d]'));
+  if (!fontEl && glyphEls.length === 0) {
+    throw new Error('SVG 字体中未找到带 unicode 与 d 属性的 <glyph> 节点');
+  }
+
+  const faceEl = doc.querySelector('font-face');
+  const unitsPerEm = Math.max(100, Number(faceEl?.getAttribute('units-per-em') || 1000));
+  const ascent = Number(faceEl?.getAttribute('ascent') ?? unitsPerEm * 0.85);
+  const defaultAdvX = Number(fontEl?.getAttribute('horiz-adv-x') || unitsPerEm);
+
+  const svgHost = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svgHost.setAttribute('width', '0');
+  svgHost.setAttribute('height', '0');
+  svgHost.style.cssText = 'position:fixed;left:-99999px;top:-99999px;overflow:hidden;visibility:hidden;';
+  const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  svgHost.appendChild(pathEl);
+  document.body.appendChild(svgHost);
+
+  const identity = new DOMMatrix();
+  const map = new Map();
+
+  try {
+    for (const g of glyphEls) {
+      const uni = g.getAttribute('unicode');
+      const d = g.getAttribute('d');
+      if (!uni || !d) continue;
+      const ch = Array.from(uni)[0];
+      if (!ch) continue;
+
+      const advX = Number(g.getAttribute('horiz-adv-x') || defaultAdvX);
+      const width = Math.max(0.25, Math.min(1.3, advX / unitsPerEm));
+      const subPaths = splitSvgPathData(d);
+      const strokes = [];
+
+      for (const subD of subPaths) {
+        pathEl.setAttribute('d', subD);
+        let len = 0;
+        try {
+          len = pathEl.getTotalLength();
+        } catch {
+          len = 0;
+        }
+        if (!Number.isFinite(len) || len <= 0.01) continue;
+        const pts = sampleElementPoints(pathEl, len, identity, 64, Math.max(12, unitsPerEm / 40));
+        if (pts.length >= 2) {
+          strokes.push(
+            pts.map((p) => ({
+              x: p.x / unitsPerEm,
+              y: (ascent - p.y) / unitsPerEm,
+            }))
+          );
+        }
+      }
+
+      if (strokes.length > 0 || ch === ' ') {
+        map.set(ch, { width, strokes });
+      }
+    }
+  } finally {
+    svgHost.remove();
+  }
+
+  if (map.size === 0) {
+    throw new Error('SVG 字体中未解析出有效的字形轮廓');
+  }
+  return map;
+}

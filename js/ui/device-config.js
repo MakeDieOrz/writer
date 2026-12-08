@@ -3,8 +3,17 @@ import { createReceiptDemoBoxes } from '../layout/templates.js';
 
 const STORAGE_KEY = 'grbl_esp32_web_writer_v1';
 const ASSET_DB_NAME = 'GrblWriterAssetStore';
-const ASSET_STORE_NAME = 'assets';
+const ASSET_DB_VERSION = 2;
+export const ASSET_STORE_NAME = 'assets';
+export const FONT_STORE_NAME = 'fonts';
 const BG_ASSET_KEY = 'page_bg';
+
+export const DEFAULT_SIGNER_BINDINGS = [
+  { id: 'kv_1', key: '张三', fontId: 'web:hongleixingshu', useSignature: false, skewDeg: 3, sizeScale: 1.05, tpsStrength: 0.42 },
+  { id: 'kv_2', key: '李四', fontId: 'web:zhimangxing', useSignature: false, skewDeg: -2, sizeScale: 1.0, tpsStrength: 0.38 },
+  { id: 'kv_3', key: '王五', fontId: 'web:slideyouran', useSignature: false, skewDeg: 1.5, sizeScale: 0.96, tpsStrength: 0.32 },
+  { id: 'kv_4', key: '赵六', fontId: 'web:yozai', useSignature: false, skewDeg: 4, sizeScale: 1.0, tpsStrength: 0.4 },
+];
 
 export const DEVICE_PRESETS = {
   grbl_esp32_stepper: {
@@ -128,6 +137,7 @@ export const DEFAULT_LAYOUT_CONFIG = {
   compCellHeightMm: 8,
   compRowSpacingMm: 2.9,
   compColSpacingMm: 0,
+  defaultFontId: 'medians:hanzi',
   fontMode: 'hanzi_medians',
   webHandwritingFont: '"Ma Shan Zheng", "KaiTi", "STKaiti", serif',
   systemFontFamily: '"KaiTi", "STKaiti", "Kaiti SC", serif',
@@ -160,11 +170,29 @@ export const SAMPLE_TEXT = `山高水长，笔墨随心。
 
 Hello Grbl_ESP32! Ready to write on A4 paper.`;
 
+function migrateLegacyDefaultFontId(layout) {
+  if (layout.defaultFontId) return layout.defaultFontId;
+  if (layout.fontMode === 'system_skeleton') {
+    const sys = String(layout.systemFontFamily || '');
+    return sys.includes('Xingkai') ? 'sys:xingkai' : 'sys:kaiti';
+  }
+  if (layout.fontMode === 'web_handwriting') {
+    const web = String(layout.webHandwritingFont || '');
+    if (web.includes('Long Cang')) return 'web:longcang';
+    if (web.includes('Liu Jian')) return 'web:liujianmaocao';
+    if (web.includes('Ma Shan')) return 'web:mashanzheng';
+    return 'web:hongleixingshu';
+  }
+  return 'medians:hanzi';
+}
+
 export function loadAppState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const layout = { ...DEFAULT_LAYOUT_CONFIG, ...(parsed.layout || {}) };
+      layout.defaultFontId = migrateLegacyDefaultFontId(parsed.layout || {});
       return {
         theme: parsed.theme || 'light',
         text: typeof parsed.text === 'string' ? parsed.text : SAMPLE_TEXT,
@@ -172,10 +200,14 @@ export function loadAppState() {
           Array.isArray(parsed.textBoxes) && parsed.textBoxes.length > 0
             ? parsed.textBoxes
             : createReceiptDemoBoxes(),
+        signerBindings:
+          Array.isArray(parsed.signerBindings)
+            ? parsed.signerBindings.map((b) => ({ ...b }))
+            : DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
         background: { ...DEFAULT_BG_CONFIG, ...(parsed.background || {}) },
         devicePresetKey: parsed.devicePresetKey || 'grbl_esp32_stepper',
         device: { ...DEVICE_PRESETS.grbl_esp32_stepper, ...(parsed.device || {}) },
-        layout: { ...DEFAULT_LAYOUT_CONFIG, ...(parsed.layout || {}) },
+        layout,
         showTravelPaths: parsed.showTravelPaths !== false,
       };
     }
@@ -186,6 +218,7 @@ export function loadAppState() {
     theme: 'light',
     text: SAMPLE_TEXT,
     textBoxes: createReceiptDemoBoxes(),
+    signerBindings: DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
     background: { ...DEFAULT_BG_CONFIG },
     devicePresetKey: 'grbl_esp32_stepper',
     device: { ...DEVICE_PRESETS.grbl_esp32_stepper },
@@ -202,6 +235,7 @@ export function saveAppState(state) {
         theme: state.theme,
         text: state.text,
         textBoxes: state.textBoxes,
+        signerBindings: state.signerBindings,
         background: state.background,
         devicePresetKey: state.devicePresetKey,
         device: state.device,
@@ -228,16 +262,19 @@ export function applyDirectionPreset(deviceConfig, presetKey) {
 
 let assetDbPromise = null;
 
-function openAssetDb() {
+export function openAssetDb() {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   if (assetDbPromise) return assetDbPromise;
   assetDbPromise = new Promise((resolve) => {
     try {
-      const req = indexedDB.open(ASSET_DB_NAME, 1);
+      const req = indexedDB.open(ASSET_DB_NAME, ASSET_DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(ASSET_STORE_NAME)) {
           db.createObjectStore(ASSET_STORE_NAME);
+        }
+        if (!db.objectStoreNames.contains(FONT_STORE_NAME)) {
+          db.createObjectStore(FONT_STORE_NAME);
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -314,6 +351,26 @@ export function parseReceiptTemplateJson(jsonText) {
   const data = JSON.parse(jsonText);
   if (!data || !Array.isArray(data.textBoxes)) {
     throw new Error('无效的收据模板 JSON：缺少 textBoxes 字段');
+  }
+  return data;
+}
+
+export function exportSignerBindingsJson(bindings, signaturesObj = {}) {
+  return JSON.stringify(
+    {
+      format: 'grbl-writer-signer-kv-v1',
+      signerBindings: Array.isArray(bindings) ? bindings : [],
+      signatures: signaturesObj || {},
+    },
+    null,
+    2
+  );
+}
+
+export function parseSignerBindingsJson(jsonText) {
+  const data = JSON.parse(jsonText);
+  if (!data || !Array.isArray(data.signerBindings)) {
+    throw new Error('无效的签字人 KV 配置 JSON：缺少 signerBindings 数组');
   }
   return data;
 }

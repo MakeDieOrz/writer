@@ -1,23 +1,24 @@
 import { getHersheyGlyph, hasHersheyGlyph } from './hershey.js';
 import { getCachedHanziGlyphSync, isCjkChar, prefetchHanziChars } from './hanzi.js';
-import { clearSkeletonCache, ensureFontLoaded, extractSkeletonGlyph } from './skeleton.js';
+import { extractSkeletonGlyph } from './skeleton.js';
 import { parseCustomJsonFont } from './custom-font.js';
 
 const PERSONAL_STORAGE_KEY = 'grbl_writer_personal_glyphs_v1';
+const SIGNATURES_STORAGE_KEY = 'grbl_writer_signatures_v1';
 
 /**
  * 统一矢量字体调度引擎。
- * 支持四种字体模式 + 个人手写字库优先覆盖：
- * - 'hanzi_medians': 汉字用在线单线中心路径（IndexedDB 缓存）+ ASCII/标点用内置 Hershey，缺失字符自动回退离线骨架。
- * - 'web_handwriting': 使用开源手写 Web Font（马善政、龙藏、刘建毛草等）+ Zhang-Suen 单线骨架提取。
- * - 'system_skeleton': 100% 离线，使用本机系统字体提取单线骨架。
- * - 'custom_json': 使用用户导入的单线 JSON 字体，未覆盖字符回退到 Hershey / Medians / 骨架。
+ * 结合统一 FontLibrary（内置开源手写 Web Font、本地目录导入、GitHub 远程字库、规范汉字中线、系统离线字体）、
+ * 个人单字手写笔迹覆盖，以及“签字人整段连笔签名”库。
  */
 export class FontEngine {
-  constructor() {
+  constructor(fontLibrary = null) {
+    this.fontLibrary = fontLibrary;
     this.customGlyphs = null;
     this.personalGlyphs = new Map();
+    this.personalSignatures = new Map();
     this._loadPersonalGlyphs();
+    this._loadPersonalSignatures();
   }
 
   _loadPersonalGlyphs() {
@@ -31,7 +32,7 @@ export class FontEngine {
         }
       }
     } catch {
-      // ignore corrupted personal glyph cache
+      // ignore corrupted cache
     }
   }
 
@@ -43,6 +44,32 @@ export class FontEngine {
       // ignore quota error
     }
   }
+
+  _loadPersonalSignatures() {
+    try {
+      const raw = localStorage.getItem(SIGNATURES_STORAGE_KEY);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      for (const [name, sig] of Object.entries(obj)) {
+        if (sig && Array.isArray(sig.strokes) && sig.strokes.length > 0) {
+          this.personalSignatures.set(name, sig);
+        }
+      }
+    } catch {
+      // ignore corrupted cache
+    }
+  }
+
+  _savePersonalSignatures() {
+    try {
+      const obj = Object.fromEntries(this.personalSignatures.entries());
+      localStorage.setItem(SIGNATURES_STORAGE_KEY, JSON.stringify(obj));
+    } catch {
+      // ignore quota error
+    }
+  }
+
+  // ---- 单字手写录字 ----
 
   setPersonalGlyph(char, glyph) {
     if (!char || !glyph) return;
@@ -86,69 +113,181 @@ export class FontEngine {
     return map.size;
   }
 
+  // ---- 整段连笔签名库 ----
+
+  setSignature(name, sig) {
+    const key = String(name || '').trim();
+    if (!key || !sig || !Array.isArray(sig.strokes)) return;
+    this.personalSignatures.set(key, {
+      aspectRatio: Math.max(0.5, Number(sig.aspectRatio || 2.5)),
+      strokes: sig.strokes,
+    });
+    this._savePersonalSignatures();
+  }
+
+  deleteSignature(name) {
+    const key = String(name || '').trim();
+    if (!key) return;
+    this.personalSignatures.delete(key);
+    this._savePersonalSignatures();
+  }
+
+  hasSignature(name) {
+    const key = String(name || '').trim();
+    return Boolean(key && this.personalSignatures.has(key));
+  }
+
+  getSignature(name) {
+    const key = String(name || '').trim();
+    return key ? this.personalSignatures.get(key) || null : null;
+  }
+
+  listSignatures() {
+    return Array.from(this.personalSignatures.keys());
+  }
+
+  exportSignaturesObj() {
+    return Object.fromEntries(this.personalSignatures.entries());
+  }
+
+  importSignaturesObj(obj) {
+    if (!obj || typeof obj !== 'object') return 0;
+    let count = 0;
+    for (const [name, sig] of Object.entries(obj)) {
+      if (name && sig && Array.isArray(sig.strokes) && sig.strokes.length > 0) {
+        this.personalSignatures.set(name, sig);
+        count++;
+      }
+    }
+    this._savePersonalSignatures();
+    return count;
+  }
+
   setCustomGlyphs(map) {
     this.customGlyphs = map;
   }
 
-  async prepareText(text, config, onProgress) {
+  resolveFontId(config = {}) {
+    if (config.fontId && config.fontId !== 'auto') {
+      return config.fontId;
+    }
+    if (config.defaultFontId) {
+      return config.defaultFontId;
+    }
     const mode = config.fontMode || 'hanzi_medians';
-    if (mode === 'web_handwriting') {
-      const family = config.webHandwritingFont || '"Ma Shan Zheng", "KaiTi", serif';
-      await ensureFontLoaded(family, text || '永');
-      clearSkeletonCache(family);
-      return;
-    }
     if (mode === 'system_skeleton') {
-      const family = config.systemFontFamily || '"KaiTi", "STKaiti", "Kaiti SC", serif';
-      await ensureFontLoaded(family, text || '永');
-      return;
+      return String(config.systemFontFamily || '').includes('Xingkai') ? 'sys:xingkai' : 'sys:kaiti';
     }
-    if (mode === 'hanzi_medians' || mode === 'custom_json') {
-      const chars = Array.from(text || '').filter(
-        (c) =>
-          isCjkChar(c) &&
-          !(config.usePersonalGlyphs !== false && this.personalGlyphs.has(c)) &&
-          !(mode === 'custom_json' && this.customGlyphs?.has(c))
-      );
-      if (chars.length > 0) {
-        await prefetchHanziChars(chars, onProgress);
+    if (mode === 'web_handwriting') {
+      const w = String(config.webHandwritingFont || '');
+      if (w.includes('Long Cang')) return 'web:longcang';
+      if (w.includes('Liu Jian')) return 'web:liujianmaocao';
+      if (w.includes('Zhi Mang')) return 'web:zhimangxing';
+      if (w.includes('Ma Shan')) return 'web:mashanzheng';
+      return 'web:hongleixingshu';
+    }
+    return 'medians:hanzi';
+  }
+
+  /**
+   * 并发预加载多个排版任务所需的全部字体资源（支持多签名同页使用多套字体）。
+   */
+  async prepareJobs(jobs, onProgress) {
+    const list = Array.isArray(jobs) ? jobs : [];
+    const sampleByFont = new Map();
+    const medianChars = [];
+
+    for (const job of list) {
+      const cfg = job.config || {};
+      const txt = String(job.text || '');
+      const fontId = this.resolveFontId(cfg);
+
+      if (!sampleByFont.has(fontId)) {
+        sampleByFont.set(fontId, txt);
+      } else if (sampleByFont.get(fontId).length < 24) {
+        sampleByFont.set(fontId, sampleByFont.get(fontId) + txt);
       }
+
+      if (fontId === 'medians:hanzi' && cfg.fontMode !== 'custom_json') {
+        for (const c of Array.from(txt)) {
+          if (
+            isCjkChar(c) &&
+            !(cfg.usePersonalGlyphs !== false && this.personalGlyphs.has(c))
+          ) {
+            medianChars.push(c);
+          }
+        }
+      }
+    }
+
+    const loadTasks = [];
+    if (this.fontLibrary) {
+      for (const [fontId, sample] of sampleByFont.entries()) {
+        if (fontId === 'medians:hanzi') continue;
+        loadTasks.push(
+          this.fontLibrary
+            .ensureFontReady(fontId, sample || '永')
+            .catch(() => null)
+        );
+      }
+    }
+
+    if (medianChars.length > 0) {
+      loadTasks.push(prefetchHanziChars(medianChars, onProgress));
+    }
+
+    if (loadTasks.length > 0) {
+      await Promise.all(loadTasks);
     }
   }
 
-  getGlyph(char, config) {
+  async prepareText(text, config, onProgress) {
+    return this.prepareJobs([{ text, config }], onProgress);
+  }
+
+  getGlyph(char, config = {}) {
     if (char === ' ' || char === '\u3000') {
       return { width: char === '\u3000' ? 1.0 : 0.42, strokes: [] };
     }
 
-    // 个人手写录字优先覆盖
-    if (config.usePersonalGlyphs !== false && this.personalGlyphs.has(char)) {
+    // 个人手写单字录字优先覆盖
+    if (config.usePersonalGlyphs !== false && !config.skipPersonalCharOverride && this.personalGlyphs.has(char)) {
       return this.personalGlyphs.get(char);
     }
 
-    const mode = config.fontMode || 'hanzi_medians';
-    const sysFont = config.systemFontFamily || '"KaiTi", "STKaiti", "Kaiti SC", serif';
-
-    if (mode === 'custom_json' && this.customGlyphs?.has(char)) {
+    // 兼容传统 custom_json
+    if (config.fontMode === 'custom_json' && !config.fontId && this.customGlyphs?.has(char)) {
       return this.customGlyphs.get(char);
     }
 
-    if (mode === 'web_handwriting') {
-      const webFamily = config.webHandwritingFont || '"Ma Shan Zheng", "KaiTi", serif';
-      if (!isCjkChar(char) && hasHersheyGlyph(char) && config.asciiUseHershey !== false) {
-        return getHersheyGlyph(char);
+    const fontId = this.resolveFontId(config);
+    const font = this.fontLibrary?.getFontById(fontId);
+
+    if (font) {
+      if (font.kind === 'local_vector') {
+        const vecMap = this.fontLibrary.getVectorGlyphMap(font.id);
+        if (vecMap?.has(char)) {
+          return vecMap.get(char);
+        }
+        if (hasHersheyGlyph(char)) return getHersheyGlyph(char);
+        if (isCjkChar(char)) {
+          const median = getCachedHanziGlyphSync(char);
+          if (median) return median;
+        }
+        return extractSkeletonGlyph(char, '"KaiTi", "STKaiti", serif');
       }
-      return extractSkeletonGlyph(char, webFamily);
+
+      if (
+        font.kind === 'web_css' ||
+        font.kind === 'sys' ||
+        font.kind === 'local_binary' ||
+        font.kind === 'github_remote'
+      ) {
+        return extractSkeletonGlyph(char, font.cssFamily);
+      }
     }
 
-    if (mode === 'system_skeleton') {
-      if (!isCjkChar(char) && hasHersheyGlyph(char) && config.asciiUseHershey !== false) {
-        return getHersheyGlyph(char);
-      }
-      return extractSkeletonGlyph(char, sysFont);
-    }
-
-    // hanzi_medians 默认模式
+    // medians:hanzi 默认模式
     if (hasHersheyGlyph(char)) {
       return getHersheyGlyph(char);
     }
@@ -156,6 +295,7 @@ export class FontEngine {
       const median = getCachedHanziGlyphSync(char);
       if (median) return median;
     }
-    return extractSkeletonGlyph(char, sysFont);
+    const fallbackFamily = config.systemFontFamily || '"KaiTi", "STKaiti", "Kaiti SC", serif';
+    return extractSkeletonGlyph(char, fallbackFamily);
   }
 }

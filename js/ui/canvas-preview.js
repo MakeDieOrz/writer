@@ -645,7 +645,7 @@ export class CanvasPreview {
         ctx.strokeRect(bx, by, bw, bh);
 
         // 顶部标签气泡
-        const tag = `${box.name || '文本框'}${box.locked ? ' 🔒' : ''}`;
+        const tag = `${box.locked ? '🔒 ' : ''}${box.name || '文本框'}${box.resolvedFontLabel ? ' · ' + box.resolvedFontLabel : ''}`;
         ctx.font = '600 10.5px sans-serif';
         const tw = ctx.measureText(tag).width + 10;
         ctx.fillStyle = '#2563eb';
@@ -687,7 +687,8 @@ export class CanvasPreview {
         ctx.setLineDash([]);
         ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(71, 85, 105, 0.72)';
         ctx.font = '10px sans-serif';
-        ctx.fillText(box.name || '', bx + 3, by + 11);
+        const subTag = box.resolvedFontLabel && bw > 105 ? `${box.name || ''} · ${box.resolvedFontLabel}` : box.name || '';
+        ctx.fillText(subTag, bx + 2, Math.max(32, by - 3));
       }
       ctx.restore();
     }

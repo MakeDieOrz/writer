@@ -9,19 +9,22 @@ import {
   parseGcodeToPreviewPage,
 } from './grbl/gcode.js';
 import { FontEngine } from './fonts/engine.js';
-import { WEB_HANDWRITING_FONTS } from './fonts/skeleton.js';
-import { parseCustomJsonFont, parseSvgToStrokes } from './fonts/custom-font.js';
-import { createReceiptDemoBoxes, numberToChineseRmb } from './layout/templates.js';
-import { typesetDocument } from './layout/typesetter.js';
+import { FontLibrary } from './fonts/font-library.js';
+import { parseSvgToStrokes } from './fonts/custom-font.js';
+import { createA4MultiSignDemoBoxes, createReceiptDemoBoxes, numberToChineseRmb } from './layout/templates.js';
+import { resolveBoxFontBinding, typesetDocument } from './layout/typesetter.js';
 import { CanvasPreview } from './ui/canvas-preview.js';
 import {
+  DEFAULT_SIGNER_BINDINGS,
   DEVICE_PRESETS,
   applyDirectionPreset,
   clearBackgroundImage,
   exportReceiptTemplateJson,
+  exportSignerBindingsJson,
   loadAppState,
   loadBackgroundImage,
   parseReceiptTemplateJson,
+  parseSignerBindingsJson,
   saveAppState,
   saveBackgroundImage,
 } from './ui/device-config.js';
@@ -30,6 +33,7 @@ import {
   FirmwareDialogController,
   GcodeDialogController,
 } from './ui/settings-dialog.js';
+import { FontStudioDialog } from './ui/font-studio.js';
 import { GlyphRecorderDialog } from './ui/glyph-recorder.js';
 
 const state = loadAppState();
@@ -39,7 +43,8 @@ const controller = new GrblController();
 const serialTransport = new WebSerialTransport();
 const wifiTransport = new WifiEsp32Transport();
 const simTransport = new SimulatorTransport();
-const fontEngine = new FontEngine();
+const fontLibrary = new FontLibrary();
+const fontEngine = new FontEngine(fontLibrary);
 
 let pages = [];
 let activePageIndex = 0;
@@ -125,22 +130,244 @@ const gcodeDialog = new GcodeDialogController($('gcode-dialog'), showToast);
 const recorderDialog = new GlyphRecorderDialog(
   $('recorder-dialog'),
   fontEngine,
-  () => {
-    updatePersonalGlyphCount();
-    rebuildDocument();
+  {
+    onCharChange: () => {
+      updatePersonalGlyphCount();
+      rebuildDocument();
+    },
+    onSignatureSaved: (name) => {
+      const existing = state.signerBindings.find((b) => String(b.key || '').trim() === name);
+      if (existing) {
+        existing.useSignature = true;
+      } else {
+        state.signerBindings.push({
+          id: `kv_${Date.now().toString(36)}`,
+          key: name,
+          fontId: state.layout.defaultFontId || 'web:hongleixingshu',
+          useSignature: true,
+          skewDeg: 0,
+          sizeScale: 1.0,
+          tpsStrength: 0.3,
+        });
+      }
+      refreshAllFontSelects();
+      syncSelectedBoxInspector();
+      rebuildDocument();
+    },
+    onSignatureDeleted: (name) => {
+      const existing = state.signerBindings.find((b) => String(b.key || '').trim() === name);
+      if (existing) {
+        existing.useSignature = false;
+      }
+      refreshAllFontSelects();
+      syncSelectedBoxInspector();
+      rebuildDocument();
+    },
   },
   showToast
 );
 
-// ---- 填充 Web 手写字体下拉框 ----
-function initWebHandwritingSelect() {
-  const sel = $('web-font-select');
+const fontStudioDialog = new FontStudioDialog($('font-studio-dialog'), fontLibrary, {
+  onToast: showToast,
+  getDefaultFontId: () => state.layout.defaultFontId || 'medians:hanzi',
+  getSelectedBox: () =>
+    state.layout.templateType === 'freeform'
+      ? (state.textBoxes || []).find((b) => b.id === selectedBoxId) || null
+      : null,
+  onSetDefaultFont: (fontId) => {
+    state.layout.defaultFontId = fontId;
+    refreshAllFontSelects();
+    rebuildDocument();
+    const f = fontLibrary.getFontById(fontId);
+    showToast(`已将「${f?.name || fontId}」设为全局默认字体`, 'success');
+  },
+  onApplyToSelectedBox: (fontId) => {
+    const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
+    if (!box) return;
+    box.fontId = fontId;
+    syncSelectedBoxInspector();
+    rebuildDocument();
+    const f = fontLibrary.getFontById(fontId);
+    showToast(`已为「${box.name || '选中框'}」绑定字体：${f?.name || fontId}`, 'success');
+  },
+  onLibraryChanged: () => {
+    refreshAllFontSelects();
+    rebuildDocument();
+  },
+});
+
+// ---- 字库下拉填充与签字人 KV 管理 ----
+function populateFontSelectElement(sel, { includeAuto = false, includeSignatures = false } = {}) {
+  if (!sel) return;
+  const prev = sel.value;
   sel.innerHTML = '';
-  for (const f of WEB_HANDWRITING_FONTS) {
+
+  if (includeAuto) {
     const opt = document.createElement('option');
-    opt.value = f.family;
-    opt.textContent = f.label;
+    opt.value = 'auto';
+    opt.textContent = '自动（按签字人 KV / 全局默认）';
     sel.appendChild(opt);
+  }
+
+  const sigNames = includeSignatures ? fontEngine.listSignatures() : [];
+  if (sigNames.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = '✍️ 个人已录制连笔签名';
+    for (const sName of sigNames) {
+      const opt = document.createElement('option');
+      opt.value = `sig:${sName}`;
+      opt.textContent = `✍️ ${sName}（连笔签名）`;
+      grp.appendChild(opt);
+    }
+    sel.appendChild(grp);
+  }
+
+  const allFonts = fontLibrary.getAllFonts();
+  const groups = [
+    { label: '📐 规范单线笔顺', list: allFonts.filter((f) => f.kind === 'medians') },
+    { label: '🖌️ 内置开源中文手写体', list: allFonts.filter((f) => f.kind === 'web_css') },
+    { label: '📁 本地离线导入字库', list: allFonts.filter((f) => f.kind.startsWith('local_')) },
+    { label: '🌐 GitHub 远程字库', list: allFonts.filter((f) => f.kind === 'github_remote') },
+    { label: '💻 系统离线字体', list: allFonts.filter((f) => f.kind === 'sys') },
+  ];
+
+  for (const g of groups) {
+    if (g.list.length === 0) continue;
+    const grp = document.createElement('optgroup');
+    grp.label = g.label;
+    for (const f of g.list) {
+      const opt = document.createElement('option');
+      opt.value = f.id;
+      opt.textContent = `${f.name} [${f.tag || f.kind}]`;
+      grp.appendChild(opt);
+    }
+    sel.appendChild(grp);
+  }
+
+  if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+    sel.value = prev;
+  }
+}
+
+function refreshAllFontSelects() {
+  populateFontSelectElement($('global-font-select'), { includeAuto: false, includeSignatures: false });
+  $('global-font-select').value = state.layout.defaultFontId || 'medians:hanzi';
+
+  populateFontSelectElement($('kv-add-font'), { includeAuto: false, includeSignatures: true });
+  populateFontSelectElement($('box-font-id'), { includeAuto: true, includeSignatures: true });
+
+  const defFont = fontLibrary.getFontById(state.layout.defaultFontId || 'medians:hanzi');
+  $('val-default-font-name').textContent = defFont?.name || '规范汉字中线';
+
+  const st = fontLibrary.getStats();
+  const sigCnt = fontEngine.personalSignatures.size;
+  $('font-pool-summary').textContent = `共 ${st.total} 款字体（本地 ${st.localCount} / GitHub ${st.githubCount}）· 已录连笔签名 ${sigCnt} 人`;
+
+  renderSignerKvList();
+}
+
+function renderSignerKvList() {
+  const listEl = $('signer-kv-list');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  const bindings = state.signerBindings || [];
+  if (bindings.length === 0) {
+    listEl.innerHTML = '<div class="muted-cell">暂无签字人绑定规则，请在上方添加姓名与字体</div>';
+    return;
+  }
+
+  for (const rule of bindings) {
+    const card = document.createElement('div');
+    card.className = 'kv-card';
+
+    const top = document.createElement('div');
+    top.className = 'kv-card-top';
+
+    const keyInput = document.createElement('input');
+    keyInput.type = 'text';
+    keyInput.className = 'kv-key-input';
+    keyInput.value = rule.key || '';
+    keyInput.placeholder = '姓名';
+    keyInput.addEventListener('input', () => {
+      rule.key = keyInput.value.trim();
+      syncSelectedBoxInspector();
+      scheduleRebuild(120);
+    });
+
+    const fontSel = document.createElement('select');
+    fontSel.className = 'kv-font-select';
+    populateFontSelectElement(fontSel, { includeAuto: false, includeSignatures: true });
+    const ruleVal = rule.useSignature && fontEngine.hasSignature(rule.key)
+      ? `sig:${rule.key}`
+      : rule.fontId || 'web:hongleixingshu';
+    if (Array.from(fontSel.options).some((o) => o.value === ruleVal)) {
+      fontSel.value = ruleVal;
+    }
+    fontSel.addEventListener('change', () => {
+      const val = fontSel.value;
+      if (val.startsWith('sig:')) {
+        rule.useSignature = true;
+      } else {
+        rule.useSignature = false;
+        rule.fontId = val;
+      }
+      syncSelectedBoxInspector();
+      rebuildDocument();
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-xs btn-danger';
+    delBtn.textContent = '×';
+    delBtn.title = '删除绑定';
+    delBtn.addEventListener('click', () => {
+      state.signerBindings = state.signerBindings.filter((b) => b.id !== rule.id);
+      renderSignerKvList();
+      syncSelectedBoxInspector();
+      rebuildDocument();
+    });
+
+    top.append(keyInput, fontSel, delBtn);
+
+    const params = document.createElement('div');
+    params.className = 'kv-card-params';
+
+    const makeMiniNum = (label, val, step, min, max, onChange) => {
+      const wrap = document.createElement('label');
+      wrap.className = 'kv-mini-field';
+      const sp = document.createElement('span');
+      sp.textContent = label;
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.step = String(step);
+      inp.min = String(min);
+      inp.max = String(max);
+      inp.value = String(val);
+      inp.addEventListener('input', () => {
+        onChange(Number(inp.value));
+        scheduleRebuild(120);
+      });
+      wrap.append(sp, inp);
+      return wrap;
+    };
+
+    const sigBtn = document.createElement('button');
+    sigBtn.type = 'button';
+    sigBtn.className = 'btn btn-xs btn-ghost';
+    const hasSig = fontEngine.hasSignature(rule.key);
+    sigBtn.textContent = hasSig ? '✓ 签名' : '✍️ 录签名';
+    sigBtn.addEventListener('click', () => recorderDialog.openSignature(rule.key || '张三'));
+
+    params.append(
+      makeMiniNum('倾角°', rule.skewDeg ?? 0, 0.5, -20, 20, (v) => (rule.skewDeg = v)),
+      makeMiniNum('倍率', rule.sizeScale ?? 1, 0.05, 0.5, 2, (v) => (rule.sizeScale = Math.max(0.4, v))),
+      makeMiniNum('TPS', rule.tpsStrength ?? 0.35, 0.05, 0, 1, (v) => (rule.tpsStrength = Math.max(0, v))),
+      sigBtn
+    );
+
+    card.append(top, params);
+    listEl.appendChild(card);
   }
 }
 
@@ -162,12 +389,9 @@ function syncControlsFromState() {
   updateTransportOptionVisibility();
 
   $('text-input').value = state.text;
-  $('font-mode').value = l.fontMode || 'hanzi_medians';
-  $('web-font-select').value = l.webHandwritingFont || WEB_HANDWRITING_FONTS[0].family;
-  $('sys-font-family').value = l.systemFontFamily || '"KaiTi", "STKaiti", "Kaiti SC", serif';
+  refreshAllFontSelects();
   $('use-personal-glyphs').checked = l.usePersonalGlyphs !== false;
   updatePersonalGlyphCount();
-  updateFontFieldVisibility();
 
   $('template-type').value = l.templateType || 'note';
   $('paper-preset').value = l.paperPreset || 'A4';
@@ -248,13 +472,6 @@ function updateTransportOptionVisibility() {
   $('wifi-opts').classList.toggle('hidden', mode !== 'wifi');
 }
 
-function updateFontFieldVisibility() {
-  const mode = $('font-mode').value;
-  $('web-font-field').classList.toggle('hidden', mode !== 'web_handwriting');
-  $('sys-font-field').classList.toggle('hidden', mode !== 'system_skeleton');
-  $('custom-font-field').classList.toggle('hidden', mode !== 'custom_json');
-}
-
 function switchLeftTab(targetTab) {
   document.querySelectorAll('[data-left-tab]').forEach((b) =>
     b.classList.toggle('active', b.dataset.leftTab === targetTab)
@@ -266,7 +483,9 @@ function switchLeftTab(targetTab) {
 
 function updateTemplateFieldVisibility() {
   const tpl = $('template-type').value;
+  const preset = $('paper-preset').value;
   const isFree = tpl === 'freeform';
+  const isReceiptPaper = preset === 'RECEIPT_STD' || preset === 'RECEIPT_WIDE';
   $('freeform-panel').classList.toggle('hidden', !isFree);
   $('text-editor-card').classList.toggle('hidden', isFree);
   $('flow-layout-fields').classList.toggle(
@@ -276,12 +495,26 @@ function updateTemplateFieldVisibility() {
   $('indent-check-wrap').classList.toggle('hidden', isFree || tpl === 'svg');
   $('comp-layout-fields').classList.toggle('hidden', tpl !== 'composition');
   $('svg-layout-fields').classList.toggle('hidden', tpl !== 'svg');
-  $('custom-paper-row').classList.toggle('hidden', $('paper-preset').value !== 'CUSTOM');
+  $('custom-paper-row').classList.toggle('hidden', preset !== 'CUSTOM');
 
   const receiptBtn = $('quick-receipt-btn');
+  const multiBtn = $('quick-multisign-btn');
+  const noteBtn = $('quick-note-btn');
+  const receiptActive = isFree && isReceiptPaper;
+  const multiActive = isFree && !isReceiptPaper;
+  const noteActive = !isFree && tpl !== 'svg';
+
   if (receiptBtn) {
-    receiptBtn.classList.toggle('is-active', isFree);
-    receiptBtn.textContent = isFree ? '✓ 收据模式' : '🧾 收据模式';
+    receiptBtn.className = `btn btn-xs ${receiptActive ? 'btn-primary is-active' : 'btn-ghost'}`;
+    receiptBtn.textContent = receiptActive ? '✓ 收据模式' : '🧾 三联收据';
+  }
+  if (multiBtn) {
+    multiBtn.className = `btn btn-xs ${multiActive ? 'btn-primary is-active' : 'btn-ghost'}`;
+    multiBtn.textContent = multiActive ? '✓ A4多签名' : '✍️ A4多签名';
+  }
+  if (noteBtn) {
+    noteBtn.className = `btn btn-xs ${noteActive ? 'btn-primary is-active' : 'btn-ghost'}`;
+    noteBtn.textContent = noteActive ? '✓ 长文本' : '📝 长文本';
   }
 }
 
@@ -374,6 +607,14 @@ function syncSelectedBoxInspector() {
   $('box-name').value = box.name || '';
   $('box-text').value = box.text || '';
   $('box-align').value = box.align || 'left';
+
+  const boxFontSel = $('box-font-id');
+  if (boxFontSel) {
+    const val = box.fontId || 'auto';
+    boxFontSel.value = Array.from(boxFontSel.options).some((o) => o.value === val) ? val : 'auto';
+  }
+  updateBoxResolvedHint(box);
+
   syncSelectedBoxInspectorValuesOnly(box);
   $('box-fontsize').value = String(box.fontSizeMm ?? 5);
   $('box-spacing').value = String(box.charSpacingMm ?? 0.5);
@@ -381,6 +622,21 @@ function syncSelectedBoxInspector() {
   $('box-wrap').checked = box.wrap !== false;
   $('box-locked').checked = Boolean(box.locked);
   $('box-visible').checked = box.visible !== false;
+}
+
+function updateBoxResolvedHint(box) {
+  const hintEl = $('box-resolved-font-hint');
+  if (!hintEl || !box) return;
+  const resolved = resolveBoxFontBinding(box, state.layout, state.signerBindings, fontEngine);
+  const srcText =
+    resolved.source === 'box'
+      ? '框独立绑定'
+      : resolved.source === 'kv'
+        ? '命中签字人 KV'
+        : resolved.source === 'signature'
+          ? '命中连笔签名库'
+          : '跟随全局默认';
+  hintEl.textContent = `当前生效：${resolved.label}（${srcText}）`;
 }
 
 function syncSelectedBoxInspectorValuesOnly(box) {
@@ -449,6 +705,7 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
       textBoxes: state.textBoxes,
       svgData,
       layoutConfig: state.layout,
+      signerBindings: state.signerBindings,
       fontEngine,
     });
 
@@ -459,32 +716,40 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
     showActivePage({ resetPlayback: resetPb });
   };
 
-  // 先立即排版并渲染，避免在线笔画字体慢/断网时切换模式或预览卡顿
+  // 先立即排版并渲染，避免在线笔画或远程字体加载慢时切换模式或预览卡顿
   renderCurrentPages(resetPlayback);
 
   const tpl = state.layout.templateType;
   if (tpl !== 'svg') {
-    const sourceText =
-      tpl === 'freeform'
-        ? (state.textBoxes || []).map((b) => b.text || '').join('')
-        : state.text;
     const statusEl = $('font-load-status');
+    const jobs = [];
+    if (tpl === 'freeform') {
+      for (const box of state.textBoxes || []) {
+        if (!box || box.visible === false || !box.text?.trim()) continue;
+        const binding = resolveBoxFontBinding(box, state.layout, state.signerBindings, fontEngine);
+        if (binding.type === 'font') {
+          jobs.push({
+            text: box.text,
+            config: { ...state.layout, fontId: binding.fontId },
+          });
+        }
+      }
+    } else {
+      jobs.push({ text: state.text, config: state.layout });
+    }
+
     try {
-      await fontEngine.prepareText(sourceText, state.layout, (done, total) => {
+      await fontEngine.prepareJobs(jobs, (done, total) => {
         if (seq !== typesetSeq) return;
         statusEl.textContent = `正在下载汉字笔画数据: ${done}/${total}`;
       });
       if (seq !== typesetSeq) return;
-      statusEl.textContent =
-        state.layout.fontMode === 'system_skeleton'
-          ? '离线系统字体骨架模式（无需网络）'
-          : state.layout.fontMode === 'web_handwriting'
-            ? '开源手写字体骨架提取已就绪'
-            : '汉字笔画已就绪（已缓存在本地 IndexedDB）';
+      const defFont = fontLibrary.getFontById(state.layout.defaultFontId || 'medians:hanzi');
+      statusEl.textContent = `字体已就绪：${defFont?.name || '规范汉字中线'}`;
       renderCurrentPages(false);
     } catch {
       if (seq !== typesetSeq) return;
-      statusEl.textContent = '在线笔画加载受限，已自动回退离线骨架字体';
+      statusEl.textContent = '部分在线字体受限，已自动回退离线骨架';
     }
   }
 }
@@ -544,20 +809,32 @@ document.querySelectorAll('[data-left-tab]').forEach((btn) => {
   });
 });
 
-function enterFreeformMode({ applyReceiptPaper = false, showNotice = false } = {}) {
+function enterFreeformMode({ applyReceiptPaper = false, preset = null, showNotice = false } = {}) {
   importedGcodePage = null;
   switchLeftTab('typeset');
   state.layout.templateType = 'freeform';
   $('template-type').value = 'freeform';
-  if (applyReceiptPaper) {
+
+  if (preset === 'multisign') {
+    state.layout.paperPreset = 'A4';
+    state.layout.landscape = false;
+    $('paper-preset').value = 'A4';
+    $('paper-landscape').checked = false;
+    if (!Array.isArray(state.textBoxes) || state.textBoxes.length === 0 || state.textBoxes[0]?.id?.startsWith('box_')) {
+      state.textBoxes = createA4MultiSignDemoBoxes();
+    }
+  } else if (applyReceiptPaper || preset === 'receipt') {
     state.layout.paperPreset = 'RECEIPT_STD';
     state.layout.landscape = true;
     $('paper-preset').value = 'RECEIPT_STD';
     $('paper-landscape').checked = true;
-  }
-  if (!Array.isArray(state.textBoxes) || state.textBoxes.length === 0) {
+    if (!Array.isArray(state.textBoxes) || state.textBoxes.length === 0 || state.textBoxes[0]?.id?.startsWith('sign_')) {
+      state.textBoxes = createReceiptDemoBoxes();
+    }
+  } else if (!Array.isArray(state.textBoxes) || state.textBoxes.length === 0) {
     state.textBoxes = createReceiptDemoBoxes();
   }
+
   if (!state.textBoxes.some((b) => b.id === selectedBoxId)) {
     selectedBoxId = state.textBoxes[0]?.id || null;
   }
@@ -567,13 +844,40 @@ function enterFreeformMode({ applyReceiptPaper = false, showNotice = false } = {
   preview._needsInitialFit = true;
   rebuildDocument({ resetPlayback: true });
   if (showNotice) {
-    showToast('已切换为三联收据自由套打模式 (190 × 93 mm)', 'success');
+    showToast(
+      preset === 'multisign'
+        ? '已切换为 A4 多签名 KV 混排模式 (210 × 297 mm)'
+        : '已切换为三联收据自由套打模式 (190 × 93 mm)',
+      'success'
+    );
   }
 }
 
 $('quick-receipt-btn').addEventListener('click', () => {
-  enterFreeformMode({ applyReceiptPaper: true, showNotice: true });
+  enterFreeformMode({ applyReceiptPaper: true, preset: 'receipt', showNotice: true });
 });
+
+$('quick-multisign-btn').addEventListener('click', () => {
+  enterFreeformMode({ preset: 'multisign', showNotice: true });
+});
+
+$('quick-note-btn').addEventListener('click', () => {
+  importedGcodePage = null;
+  state.layout.templateType = 'note';
+  state.layout.paperPreset = 'A4';
+  state.layout.landscape = false;
+  $('template-type').value = 'note';
+  $('paper-preset').value = 'A4';
+  $('paper-landscape').checked = false;
+  updateTemplateFieldVisibility();
+  preview._needsInitialFit = true;
+  rebuildDocument({ resetPlayback: true });
+  showToast('已切换为 A4 长文本手写模式', 'info');
+});
+
+$('go-kv-tab-btn').addEventListener('click', () => switchLeftTab('fonts'));
+$('open-font-studio-shortcut-btn').addEventListener('click', () => fontStudioDialog.open('all'));
+$('open-font-studio-btn').addEventListener('click', () => fontStudioDialog.open('all'));
 
 $('text-input').addEventListener('input', (e) => {
   state.text = e.target.value;
@@ -594,9 +898,11 @@ const bindLayoutInput = (id, key, parser = (v) => v, onAfter) => {
   });
 };
 
-bindLayoutInput('font-mode', 'fontMode', String, () => updateFontFieldVisibility());
-bindLayoutInput('web-font-select', 'webHandwritingFont', String);
-bindLayoutInput('sys-font-family', 'systemFontFamily', String);
+bindLayoutInput('global-font-select', 'defaultFontId', String, (val) => {
+  const f = fontLibrary.getFontById(val);
+  $('val-default-font-name').textContent = f?.name || val;
+  syncSelectedBoxInspector();
+});
 bindLayoutInput('use-personal-glyphs', 'usePersonalGlyphs', Boolean);
 bindLayoutInput('template-type', 'templateType', String, (val) => {
   if (val === 'freeform') {
@@ -775,7 +1081,13 @@ const bindBoxInput = (id, key, parser = (v) => v, onAfter) => {
 };
 
 bindBoxInput('box-name', 'name', String, () => renderTextboxList());
-bindBoxInput('box-text', 'text', String, () => renderTextboxList());
+bindBoxInput('box-text', 'text', String, (box) => {
+  renderTextboxList();
+  updateBoxResolvedHint(box);
+});
+bindBoxInput('box-font-id', 'fontId', String, (box) => {
+  updateBoxResolvedHint(box);
+});
 bindBoxInput('box-align', 'align', String);
 bindBoxInput('box-x', 'xMm', Number);
 bindBoxInput('box-y', 'yMm', Number);
@@ -872,22 +1184,113 @@ $('exit-external-btn').addEventListener('click', () => {
   rebuildDocument({ resetPlayback: true });
 });
 
-$('import-font-input').addEventListener('change', async (e) => {
+// ---- 签字人 KV 映射与批量 A4 多签名绑定 ----
+$('kv-add-btn').addEventListener('click', () => {
+  const key = $('kv-add-key').value.trim();
+  const fontVal = $('kv-add-font').value;
+  if (!key) return showToast('请输入签字人姓名（Key）', 'warning');
+
+  const isSig = fontVal.startsWith('sig:');
+  const existing = state.signerBindings.find((b) => String(b.key || '').trim() === key);
+  if (existing) {
+    existing.useSignature = isSig;
+    if (!isSig) existing.fontId = fontVal;
+  } else {
+    state.signerBindings.push({
+      id: `kv_${Date.now().toString(36)}`,
+      key,
+      fontId: isSig ? state.layout.defaultFontId || 'web:hongleixingshu' : fontVal,
+      useSignature: isSig,
+      skewDeg: 0,
+      sizeScale: 1.0,
+      tpsStrength: 0.38,
+    });
+  }
+  $('kv-add-key').value = '';
+  renderSignerKvList();
+  syncSelectedBoxInspector();
+  rebuildDocument();
+  showToast(`已绑定签字人「${key}」`, 'success');
+});
+
+$('demo-kv-btn').addEventListener('click', () => {
+  state.signerBindings = DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b }));
+  renderSignerKvList();
+  syncSelectedBoxInspector();
+  rebuildDocument();
+  showToast('已恢复默认 4 组签字人 KV 示例', 'info');
+});
+
+$('export-kv-btn').addEventListener('click', () => {
+  const txt = exportSignerBindingsJson(state.signerBindings, fontEngine.exportSignaturesObj());
+  const blob = new Blob([txt], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'signer_kv_bindings.json';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+$('import-kv-input').addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
   try {
     const txt = await file.text();
-    const map = parseCustomJsonFont(txt);
-    fontEngine.setCustomGlyphs(map);
-    state.layout.fontMode = 'custom_json';
-    $('font-mode').value = 'custom_json';
-    updateFontFieldVisibility();
-    showToast(`自定义单线字体导入成功（${map.size} 个字符）`, 'success');
+    const data = parseSignerBindingsJson(txt);
+    state.signerBindings = data.signerBindings.map((b) => ({ ...b }));
+    const sigCnt = data.signatures ? fontEngine.importSignaturesObj(data.signatures) : 0;
+    refreshAllFontSelects();
+    syncSelectedBoxInspector();
     rebuildDocument();
+    showToast(`已导入 ${state.signerBindings.length} 条 KV 映射${sigCnt ? `与 ${sigCnt} 个连笔签名` : ''}`, 'success');
   } catch (err) {
-    showToast(`字体 JSON 解析失败：${err.message}`, 'error');
+    showToast(`KV 配置导入失败：${err.message}`, 'error');
   }
+});
+
+$('batch-sign-generate-btn').addEventListener('click', () => {
+  const rawNames = $('batch-sign-names').value
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (rawNames.length === 0) {
+    return showToast('请输入至少一个签字人姓名', 'warning');
+  }
+
+  const cols = Math.max(1, Math.min(3, Number($('batch-sign-cols').value || 2)));
+  const fontSizeMm = Math.max(5, Math.min(26, Number($('batch-sign-size').value || 11)));
+  const autoAssign = $('batch-sign-auto-assign').checked;
+
+  if (autoAssign) {
+    const pool = fontLibrary
+      .getAllFonts()
+      .filter((f) => f.kind === 'web_css' || f.kind.startsWith('local_') || f.kind === 'github_remote');
+    let rr = 0;
+    for (const name of rawNames) {
+      const exists = state.signerBindings.some((b) => String(b.key || '').trim() === name);
+      if (!exists && pool.length > 0) {
+        const picked = pool[rr % pool.length];
+        rr++;
+        state.signerBindings.push({
+          id: `kv_${Date.now().toString(36)}_${rr}`,
+          key: name,
+          fontId: picked.id,
+          useSignature: fontEngine.hasSignature(name),
+          skewDeg: Number((((rr % 5) - 2) * 1.5).toFixed(1)),
+          sizeScale: 1.0,
+          tpsStrength: 0.38,
+        });
+      }
+    }
+  }
+
+  state.textBoxes = createA4MultiSignDemoBoxes(rawNames, { cols, fontSizeMm });
+  selectedBoxId = state.textBoxes[0]?.id || null;
+  renderSignerKvList();
+  enterFreeformMode({ preset: 'multisign', showNotice: false });
+  showToast(`已生成 A4 多签名排版：共 ${rawNames.length} 人`, 'success');
 });
 
 // ---- 机器参数绑定 ----
@@ -1018,7 +1421,14 @@ $('theme-toggle-btn').addEventListener('click', () => {
 $('open-fw-btn').addEventListener('click', () => fwDialog.open());
 $('open-esp-btn').addEventListener('click', () => espDialog.open());
 $('open-gcode-btn').addEventListener('click', () => gcodeDialog.open(currentGcodeResult, activePageIndex));
-$('open-recorder-btn').addEventListener('click', () => recorderDialog.open('0'));
+$('open-recorder-btn').addEventListener('click', () => {
+  const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
+  if (state.layout.templateType === 'freeform' && box?.text?.trim()) {
+    recorderDialog.openSignature(box.text.trim());
+  } else {
+    recorderDialog.openSignature('张三');
+  }
+});
 
 // ---- 设备连接与 Grbl 事件 ----
 $('connect-btn').addEventListener('click', async () => {
@@ -1275,10 +1685,9 @@ $('console-form').addEventListener('submit', async (e) => {
 });
 
 // ---- 初始化启动 ----
-initWebHandwritingSelect();
 syncControlsFromState();
 loadBackgroundImage().then((url) => {
   if (url) applyBgDataUrl(url);
 });
-appendLog('sys', 'Grbl_ESP32 Web Writer 已启动（支持收据自由文本框、底图对齐、TPS 形变与个人录字）。');
+appendLog('sys', 'Grbl_ESP32 Web Writer 已启动（支持多签名 KV 字库、本地目录/GitHub 字体、收据自由套打与底图对齐）。');
 rebuildDocument({ resetPlayback: true });
