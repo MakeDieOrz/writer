@@ -103,7 +103,7 @@ const preview = new CanvasPreview($('preview-canvas'), {
     renderTextboxList();
     syncSelectedBoxInspector();
     // 切换左侧到排版标签页并聚焦文本编辑框
-    document.querySelector('[data-left-tab="typeset"]')?.click();
+    switchLeftTab('typeset');
     $('box-text')?.focus();
     $('box-text')?.select();
   },
@@ -255,6 +255,15 @@ function updateFontFieldVisibility() {
   $('custom-font-field').classList.toggle('hidden', mode !== 'custom_json');
 }
 
+function switchLeftTab(targetTab) {
+  document.querySelectorAll('[data-left-tab]').forEach((b) =>
+    b.classList.toggle('active', b.dataset.leftTab === targetTab)
+  );
+  document.querySelectorAll('[data-left-panel]').forEach((p) =>
+    p.classList.toggle('hidden', p.dataset.leftPanel !== targetTab)
+  );
+}
+
 function updateTemplateFieldVisibility() {
   const tpl = $('template-type').value;
   const isFree = tpl === 'freeform';
@@ -268,6 +277,12 @@ function updateTemplateFieldVisibility() {
   $('comp-layout-fields').classList.toggle('hidden', tpl !== 'composition');
   $('svg-layout-fields').classList.toggle('hidden', tpl !== 'svg');
   $('custom-paper-row').classList.toggle('hidden', $('paper-preset').value !== 'CUSTOM');
+
+  const receiptBtn = $('quick-receipt-btn');
+  if (receiptBtn) {
+    receiptBtn.classList.toggle('is-active', isFree);
+    receiptBtn.textContent = isFree ? '✓ 收据模式' : '🧾 收据模式';
+  }
 }
 
 function updatePenFieldVisibility() {
@@ -428,6 +443,25 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
   }
   $('external-mode-banner').classList.add('hidden');
 
+  const renderCurrentPages = (resetPb) => {
+    pages = typesetDocument({
+      text: state.text,
+      textBoxes: state.textBoxes,
+      svgData,
+      layoutConfig: state.layout,
+      fontEngine,
+    });
+
+    if (activePageIndex >= pages.length) {
+      activePageIndex = Math.max(0, pages.length - 1);
+    }
+    renderPageTabs();
+    showActivePage({ resetPlayback: resetPb });
+  };
+
+  // 先立即排版并渲染，避免在线笔画字体慢/断网时切换模式或预览卡顿
+  renderCurrentPages(resetPlayback);
+
   const tpl = state.layout.templateType;
   if (tpl !== 'svg') {
     const sourceText =
@@ -435,32 +469,24 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
         ? (state.textBoxes || []).map((b) => b.text || '').join('')
         : state.text;
     const statusEl = $('font-load-status');
-    await fontEngine.prepareText(sourceText, state.layout, (done, total) => {
+    try {
+      await fontEngine.prepareText(sourceText, state.layout, (done, total) => {
+        if (seq !== typesetSeq) return;
+        statusEl.textContent = `正在下载汉字笔画数据: ${done}/${total}`;
+      });
       if (seq !== typesetSeq) return;
-      statusEl.textContent = `正在下载汉字笔画数据: ${done}/${total}`;
-    });
-    if (seq !== typesetSeq) return;
-    statusEl.textContent =
-      state.layout.fontMode === 'system_skeleton'
-        ? '离线系统字体骨架模式（无需网络）'
-        : state.layout.fontMode === 'web_handwriting'
-          ? '开源手写字体骨架提取已就绪'
-          : '汉字笔画已就绪（已缓存在本地 IndexedDB）';
+      statusEl.textContent =
+        state.layout.fontMode === 'system_skeleton'
+          ? '离线系统字体骨架模式（无需网络）'
+          : state.layout.fontMode === 'web_handwriting'
+            ? '开源手写字体骨架提取已就绪'
+            : '汉字笔画已就绪（已缓存在本地 IndexedDB）';
+      renderCurrentPages(false);
+    } catch {
+      if (seq !== typesetSeq) return;
+      statusEl.textContent = '在线笔画加载受限，已自动回退离线骨架字体';
+    }
   }
-
-  pages = typesetDocument({
-    text: state.text,
-    textBoxes: state.textBoxes,
-    svgData,
-    layoutConfig: state.layout,
-    fontEngine,
-  });
-
-  if (activePageIndex >= pages.length) {
-    activePageIndex = Math.max(0, pages.length - 1);
-  }
-  renderPageTabs();
-  showActivePage({ resetPlayback });
 }
 
 function renderPageTabs() {
@@ -514,32 +540,39 @@ function showActivePage({ resetPlayback = false } = {}) {
 // ---- 事件绑定：左侧 Tab 与配置控件 ----
 document.querySelectorAll('[data-left-tab]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const target = btn.dataset.leftTab;
-    document.querySelectorAll('[data-left-tab]').forEach((b) => b.classList.toggle('active', b === btn));
-    document
-      .querySelectorAll('[data-left-panel]')
-      .forEach((p) => p.classList.toggle('hidden', p.dataset.leftPanel !== target));
+    switchLeftTab(btn.dataset.leftTab);
   });
 });
 
-$('quick-receipt-btn').addEventListener('click', () => {
+function enterFreeformMode({ applyReceiptPaper = false, showNotice = false } = {}) {
   importedGcodePage = null;
+  switchLeftTab('typeset');
   state.layout.templateType = 'freeform';
-  state.layout.paperPreset = 'RECEIPT_STD';
-  state.layout.landscape = true;
-  if (!state.textBoxes || state.textBoxes.length === 0) {
+  $('template-type').value = 'freeform';
+  if (applyReceiptPaper) {
+    state.layout.paperPreset = 'RECEIPT_STD';
+    state.layout.landscape = true;
+    $('paper-preset').value = 'RECEIPT_STD';
+    $('paper-landscape').checked = true;
+  }
+  if (!Array.isArray(state.textBoxes) || state.textBoxes.length === 0) {
     state.textBoxes = createReceiptDemoBoxes();
   }
-  selectedBoxId = state.textBoxes[0]?.id || null;
-  $('template-type').value = 'freeform';
-  $('paper-preset').value = 'RECEIPT_STD';
-  $('paper-landscape').checked = true;
+  if (!state.textBoxes.some((b) => b.id === selectedBoxId)) {
+    selectedBoxId = state.textBoxes[0]?.id || null;
+  }
   updateTemplateFieldVisibility();
   renderTextboxList();
   syncSelectedBoxInspector();
   preview._needsInitialFit = true;
   rebuildDocument({ resetPlayback: true });
-  showToast('已切换为三联收据自由套打模式 (190 × 93 mm)', 'success');
+  if (showNotice) {
+    showToast('已切换为三联收据自由套打模式 (190 × 93 mm)', 'success');
+  }
+}
+
+$('quick-receipt-btn').addEventListener('click', () => {
+  enterFreeformMode({ applyReceiptPaper: true, showNotice: true });
 });
 
 $('text-input').addEventListener('input', (e) => {
@@ -549,11 +582,15 @@ $('text-input').addEventListener('input', (e) => {
 });
 
 const bindLayoutInput = (id, key, parser = (v) => v, onAfter) => {
-  $(id).addEventListener('input', (e) => {
+  const el = $(id);
+  const evt = el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input';
+  el.addEventListener(evt, (e) => {
     const val = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
     state.layout[key] = val;
-    onAfter?.(val);
-    rebuildDocument();
+    const handled = onAfter?.(val);
+    if (handled !== false) {
+      rebuildDocument();
+    }
   });
 };
 
@@ -561,7 +598,11 @@ bindLayoutInput('font-mode', 'fontMode', String, () => updateFontFieldVisibility
 bindLayoutInput('web-font-select', 'webHandwritingFont', String);
 bindLayoutInput('sys-font-family', 'systemFontFamily', String);
 bindLayoutInput('use-personal-glyphs', 'usePersonalGlyphs', Boolean);
-bindLayoutInput('template-type', 'templateType', String, () => {
+bindLayoutInput('template-type', 'templateType', String, (val) => {
+  if (val === 'freeform') {
+    enterFreeformMode({ applyReceiptPaper: false, showNotice: false });
+    return false;
+  }
   updateTemplateFieldVisibility();
   preview._needsInitialFit = true;
 });
@@ -722,7 +763,9 @@ $('rmb-convert-btn').addEventListener('click', () => {
 });
 
 const bindBoxInput = (id, key, parser = (v) => v, onAfter) => {
-  $(id).addEventListener('input', (e) => {
+  const el = $(id);
+  const evt = el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input';
+  el.addEventListener(evt, (e) => {
     const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
     if (!box) return;
     box[key] = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
@@ -769,7 +812,9 @@ $('bg-clear-btn').addEventListener('click', async () => {
 });
 
 const bindBgInput = (id, key, parser = (v) => v, onAfter) => {
-  $(id).addEventListener('input', (e) => {
+  const el = $(id);
+  const evt = el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input';
+  el.addEventListener(evt, (e) => {
     state.background[key] = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
     onAfter?.(state.background[key]);
     preview.setBackgroundImage(bgImageEl, state.background);
@@ -864,7 +909,9 @@ $('device-preset').addEventListener('change', (e) => {
 });
 
 const bindDeviceInput = (id, key, parser = (v) => v, onAfter) => {
-  $(id).addEventListener('input', (e) => {
+  const el = $(id);
+  const evt = el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input';
+  el.addEventListener(evt, (e) => {
     const val = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
     state.device[key] = val;
     onAfter?.(val);

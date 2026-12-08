@@ -247,6 +247,7 @@ body {
 
 .card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -260,6 +261,8 @@ body {
 
 .card-actions {
   display: flex;
+  align-items: center;
+  flex-shrink: 0;
   gap: 4px;
 }
 
@@ -391,6 +394,12 @@ textarea:focus {
   border-color: var(--accent-hover);
 }
 
+.btn-primary.is-active {
+  background: var(--success);
+  border-color: var(--success);
+  color: #fff;
+}
+
 .btn-warning {
   background: var(--warning);
   border-color: var(--warning);
@@ -416,6 +425,8 @@ textarea:focus {
 .btn-xs {
   padding: 2px 7px;
   font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .btn-icon {

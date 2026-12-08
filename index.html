@@ -4,13 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Grbl_ESP32 Web Writer — 收据套打 · 写字排版 · 矢量控制工作台</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EG%3C/text%3E%3C/svg%3E"
+  />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Liu+Jian+Mao+Cao&family=Long+Cang&family=Ma+Shan+Zheng&family=ZCOOL+XiaoWei&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./css/style.css" />
+  <link rel="stylesheet" href="./css/style.css?v=20261208r2" />
 </head>
 <body>
   <!-- 顶部主控制栏 -->
@@ -856,6 +861,31 @@
     </div>
   </dialog>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="importmap">
+  {
+    "imports": {
+      "./js/app.js": "./js/app.js?v=20261208r2",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r2",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r2",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r2",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r2",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r2",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r2",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r2",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r2",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r2",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r2",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261208r2",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r2",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r2",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r2",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r2",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r2",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r2",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r2"
+    }
+  }
+  </script>
+  <script type="module" src="./js/app.js?v=20261208r2"></script>
 </body>
 </html>
