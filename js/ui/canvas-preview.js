@@ -776,18 +776,23 @@ export class CanvasPreview {
       if (!this.showBoxFrames && !isSelected) continue;
 
       const isSig = box.kind === 'signature';
+      const isMultiSig = box.kind === 'multisign';
       const isSvg = box.kind === 'svg';
-      const accent = isSig ? '#059669' : isSvg ? '#7c3aed' : '#2563eb';
+      const accent = isSig ? '#059669' : isMultiSig ? '#0891b2' : isSvg ? '#7c3aed' : '#2563eb';
       const softFill = isSig
         ? isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.08)'
-        : isSvg
-          ? isDark ? 'rgba(139, 92, 246, 0.14)' : 'rgba(124, 58, 237, 0.08)'
-          : isDark ? 'rgba(59, 130, 246, 0.12)' : 'rgba(37, 99, 235, 0.07)';
+        : isMultiSig
+          ? isDark ? 'rgba(8, 145, 178, 0.14)' : 'rgba(8, 145, 178, 0.08)'
+          : isSvg
+            ? isDark ? 'rgba(139, 92, 246, 0.14)' : 'rgba(124, 58, 237, 0.08)'
+            : isDark ? 'rgba(59, 130, 246, 0.12)' : 'rgba(37, 99, 235, 0.07)';
       const dashCol = isSig
         ? isDark ? 'rgba(52, 211, 153, 0.5)' : 'rgba(5, 150, 105, 0.45)'
-        : isSvg
-          ? isDark ? 'rgba(167, 139, 250, 0.5)' : 'rgba(124, 58, 237, 0.42)'
-          : isDark ? 'rgba(96, 165, 250, 0.4)' : 'rgba(37, 99, 235, 0.34)';
+        : isMultiSig
+          ? isDark ? 'rgba(34, 211, 238, 0.55)' : 'rgba(8, 145, 178, 0.48)'
+          : isSvg
+            ? isDark ? 'rgba(167, 139, 250, 0.5)' : 'rgba(124, 58, 237, 0.42)'
+            : isDark ? 'rgba(96, 165, 250, 0.4)' : 'rgba(37, 99, 235, 0.34)';
 
       const bx = sx + box.xMm * s;
       const by = sy + box.yMm * s;
@@ -802,7 +807,7 @@ export class CanvasPreview {
         ctx.lineWidth = 1.8;
         ctx.strokeRect(bx, by, bw, bh);
 
-        const iconPrefix = isSig ? '✍️ ' : isSvg ? '🖼️ ' : '';
+        const iconPrefix = isSig ? '✍️ ' : isMultiSig ? '👥 ' : isSvg ? '🖼️ ' : '';
         const tag = `${box.locked ? '🔒 ' : ''}${iconPrefix}${box.name || '组件'}${box.resolvedFontLabel ? ' · ' + box.resolvedFontLabel : ''}`;
         ctx.font = '600 10.5px sans-serif';
         const tw = ctx.measureText(tag).width + 10;
@@ -843,7 +848,7 @@ export class CanvasPreview {
         ctx.setLineDash([]);
         ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(71, 85, 105, 0.72)';
         ctx.font = '10px sans-serif';
-        const iconPrefix = isSig ? '✍️' : isSvg ? '🖼️' : '';
+        const iconPrefix = isSig ? '✍️' : isMultiSig ? '👥' : isSvg ? '🖼️' : '';
         const subTag =
           box.resolvedFontLabel && bw > 105
             ? `${iconPrefix}${box.name || ''} · ${box.resolvedFontLabel}`

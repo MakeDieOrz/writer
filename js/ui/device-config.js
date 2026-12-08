@@ -20,6 +20,39 @@ export const DEFAULT_SIGNER_BINDINGS = [
   { id: 'kv_4', key: '赵六', fontId: 'web:yozai', useSignature: false, skewDeg: 4, sizeScale: 1.0, tpsStrength: 0.4, offsetXMm: 0, offsetYMm: 0 },
 ];
 
+export const SPEED_PROFILES = {
+  fine: {
+    label: '精写模式（高保真笔锋）',
+    writeSpeed: 5500,
+    travelSpeed: 8500,
+    simplifyToleranceMm: 0.04,
+    connectGapMm: 0,
+    compactGcode: false,
+    pauseOnPenUp: true,
+    optimizeBoxOrder: true,
+  },
+  standard: {
+    label: '标准均衡（推荐）',
+    writeSpeed: 8500,
+    travelSpeed: 12000,
+    simplifyToleranceMm: 0.1,
+    connectGapMm: 0.5,
+    compactGcode: true,
+    pauseOnPenUp: false,
+    optimizeBoxOrder: true,
+  },
+  fast: {
+    label: '极速批量（高效连写）',
+    writeSpeed: 12500,
+    travelSpeed: 16000,
+    simplifyToleranceMm: 0.16,
+    connectGapMm: 1.1,
+    compactGcode: true,
+    pauseOnPenUp: false,
+    optimizeBoxOrder: true,
+  },
+};
+
 export const DEVICE_PRESETS = {
   grbl_esp32_stepper: {
     presetName: '通用 Grbl_ESP32（步进 Z 轴）',
@@ -36,8 +69,14 @@ export const DEVICE_PRESETS = {
     pauseTime: 0,
     customPenUp: 'G0 Z0',
     customPenDown: 'G1 Z-2 F5000',
+    speedProfile: 'standard',
     writeSpeed: 8000,
     travelSpeed: 10000,
+    simplifyToleranceMm: 0.1,
+    connectGapMm: 0.5,
+    compactGcode: true,
+    pauseOnPenUp: false,
+    optimizeBoxOrder: true,
     rapidMode: 'G0',
     jogStepMm: 10,
     jogFeed: 5000,
@@ -68,8 +107,14 @@ export const DEVICE_PRESETS = {
     pauseTime: 0.08,
     customPenUp: 'M3 S0',
     customPenDown: 'M3 S255',
+    speedProfile: 'standard',
     writeSpeed: 7000,
     travelSpeed: 9000,
+    simplifyToleranceMm: 0.1,
+    connectGapMm: 0.4,
+    compactGcode: true,
+    pauseOnPenUp: false,
+    optimizeBoxOrder: true,
     rapidMode: 'G0',
     jogStepMm: 10,
     jogFeed: 5000,
@@ -100,8 +145,14 @@ export const DEVICE_PRESETS = {
     pauseTime: 0,
     customPenUp: 'G1 G90 Z0 F7000',
     customPenDown: 'G1 G90 Z-3 F7000',
+    speedProfile: 'standard',
     writeSpeed: 8000,
     travelSpeed: 9000,
+    simplifyToleranceMm: 0.1,
+    connectGapMm: 0.5,
+    compactGcode: true,
+    pauseOnPenUp: false,
+    optimizeBoxOrder: true,
     rapidMode: 'G0',
     jogStepMm: 10,
     jogFeed: 5000,
@@ -149,13 +200,14 @@ export const DEFAULT_LAYOUT_CONFIG = {
   systemFontFamily: '"KaiTi", "STKaiti", "Kaiti SC", serif',
   usePersonalGlyphs: true,
   asciiUseHershey: true,
+  ttfStrokeMode: 'median_fit',
   strokeSmooth: true,
-  tpsStrength: 0.35,
+  tpsStrength: 0.18,
   sizeJitter: 0.04,
-  angleJitterDeg: 1.8,
-  baselineJitterMm: 0.25,
-  spacingJitterMm: 0.15,
-  strokeNoiseMm: 0.05,
+  angleJitterDeg: 1.5,
+  baselineJitterMm: 0.2,
+  spacingJitterMm: 0.12,
+  strokeNoiseMm: 0,
   randomSeed: 2026,
   svgOffsetXMm: 20,
   svgOffsetYMm: 25,
@@ -195,6 +247,9 @@ function migrateLegacyDefaultFontId(layout) {
 function normalizeElement(el) {
   const name = String(el?.name || '');
   const inferredKind = el?.kind || (name.includes('签名') || name.includes('收款人') ? 'signature' : 'text');
+  const rawKeys = Array.isArray(el?.signerKeys)
+    ? Array.from(new Set(el.signerKeys.map((k) => String(k || '').trim()).filter(Boolean)))
+    : undefined;
   return {
     kind: inferredKind,
     subkind: el?.subkind || (name.includes('大写') ? 'rmb' : undefined),
@@ -208,8 +263,11 @@ function normalizeElement(el) {
     compCellMm: Number(el?.compCellMm || 8),
     compRowGapMm: Number(el?.compRowGapMm ?? 2.9),
     compColGapMm: Number(el?.compColGapMm ?? 0),
+    itemGapMm: el?.itemGapMm !== undefined ? Number(el.itemGapMm) : 12,
+    scatterStrength: el?.scatterStrength !== undefined ? Number(el.scatterStrength) : 0.75,
     autoPaginate: Boolean(el?.autoPaginate),
     ...el,
+    ...(rawKeys !== undefined ? { signerKeys: rawKeys } : {}),
   };
 }
 
@@ -260,6 +318,7 @@ export function loadAppState() {
         devicePresetKey: parsed.devicePresetKey || 'grbl_esp32_stepper',
         device: sanitizedDevice,
         layout,
+        batchMode: parsed.batchMode || { enabled: false, rawText: '', columns: [], rows: [] },
         showTravelPaths: parsed.showTravelPaths !== false,
       };
     }
@@ -275,6 +334,7 @@ export function loadAppState() {
     devicePresetKey: 'grbl_esp32_stepper',
     device: { ...DEVICE_PRESETS.grbl_esp32_stepper },
     layout: { ...DEFAULT_LAYOUT_CONFIG },
+    batchMode: { enabled: false, rawText: '', columns: [], rows: [] },
     showTravelPaths: true,
   };
 }
@@ -292,6 +352,7 @@ export function saveAppState(state) {
         devicePresetKey: state.devicePresetKey,
         device: state.device,
         layout: state.layout,
+        batchMode: state.batchMode,
         showTravelPaths: state.showTravelPaths,
       })
     );

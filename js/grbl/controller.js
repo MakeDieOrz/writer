@@ -250,6 +250,9 @@ export class GrblController extends EventTarget {
       if (!this.isConnected || !this._pollEnabled) return;
       // Wi-Fi 模式下若正在跑单条同步 HTTP 命令则稍微避让
       if (this.transport?.id === 'wifi' && this._pendingCommand) return;
+      // 高速作业期间降频状态轮询，避免串口挤占流控带宽
+      if (this._jobRunning && Date.now() - (this._lastJobPollTs || 0) < 420) return;
+      this._lastJobPollTs = Date.now();
       this.transport.writeRaw(new Uint8Array([0x3f])).catch(() => {});
     }, 250);
   }
@@ -503,9 +506,15 @@ export class GrblController extends EventTarget {
     this.dispatchEvent(new CustomEvent('jobstate', { detail: this._jobSnapshot({ sent: 0, total: queue.length }) }));
 
     try {
-      // Wi-Fi 强制用逐条确认，串口按配置选择 buffered 或 sequential_ack
+      // Wi-Fi 在 WebSocket 长连接就绪时可走 buffered 流控，纯 HTTP 退回 sequential_ack
+      const wifiHasWs =
+        this.transport?.id === 'wifi' &&
+        this.transport?.ws &&
+        this.transport.ws.readyState === 1;
       const effectiveMode =
-        this.transport?.id === 'wifi' ? 'sequential_ack' : this.sendMode || 'buffered';
+        this.transport?.id === 'wifi' && !wifiHasWs
+          ? 'sequential_ack'
+          : this.sendMode || 'buffered';
 
       if (effectiveMode === 'sequential_ack') {
         for (let i = 0; i < queue.length; i++) {

@@ -36,7 +36,20 @@ export function smoothStrokeCatmullRom(points, segmentsPerSpan = 3) {
     const p3 = ext[i + 2];
 
     const spanLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    if (spanLen < 0.03) {
+    // 跳过极短线段及已近共线的直线段，避免过度细分造成减速和波浪感
+    const dx1 = p2.x - p1.x;
+    const dy1 = p2.y - p1.y;
+    const dx0 = p1.x - p0.x;
+    const dy0 = p1.y - p0.y;
+    const dx2 = p3.x - p2.x;
+    const dy2 = p3.y - p2.y;
+    const l1 = Math.hypot(dx1, dy1) || 1;
+    const l0 = Math.hypot(dx0, dy0) || 1;
+    const l2 = Math.hypot(dx2, dy2) || 1;
+    const sinIn = Math.abs(dx0 * dy1 - dy0 * dx1) / (l0 * l1);
+    const sinOut = Math.abs(dx1 * dy2 - dy1 * dx2) / (l1 * l2);
+
+    if (spanLen < 0.04 || (sinIn < 0.045 && sinOut < 0.045)) {
       out.push({ x: p2.x, y: p2.y });
       continue;
     }

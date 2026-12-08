@@ -1,4 +1,4 @@
-import { buildPageGuides, resolvePaperDimensions } from './templates.js';
+import { buildPageGuides, numberToChineseRmb, resolvePaperDimensions } from './templates.js';
 import { deformNormalizedStrokes } from '../fonts/deform.js';
 
 /**
@@ -46,7 +46,11 @@ function placeGlyphStrokes(glyph, boxX, boxY, boxW, boxH, layoutConfig, rng) {
   const placed = [];
   for (const stroke of deformedStrokes) {
     if (!stroke || stroke.length < 2) continue;
+    // 用整笔低频平滑弧度漂移替代逐点白噪抖动，避免直线变成锯齿波浪
+    const bowX = strokeNoise > 0 ? (rng() * 2 - 1) * strokeNoise * 1.4 : 0;
+    const bowY = strokeNoise > 0 ? (rng() * 2 - 1) * strokeNoise * 1.4 : 0;
     const pts = [];
+    const lastIdx = Math.max(1, stroke.length - 1);
     for (let i = 0; i < stroke.length; i++) {
       const p = stroke[i];
       const skewedX = skewTan !== 0 ? p.x + (0.5 - p.y) * skewTan : p.x;
@@ -56,8 +60,9 @@ function placeGlyphStrokes(glyph, boxX, boxY, boxW, boxH, layoutConfig, rng) {
       const ry = (rawY - cy) * scaleFactor;
       const rotX = cx + rx * cosA - ry * sinA + dxJitter;
       const rotY = cy + rx * sinA + ry * cosA + dyJitter;
-      const nx = rotX + (strokeNoise > 0 ? (rng() * 2 - 1) * strokeNoise : 0);
-      const ny = rotY + (strokeNoise > 0 ? (rng() * 2 - 1) * strokeNoise : 0);
+      const bowWeight = Math.sin((i / lastIdx) * Math.PI);
+      const nx = rotX + bowX * bowWeight;
+      const ny = rotY + bowY * bowWeight;
       if (Number.isFinite(nx) && Number.isFinite(ny)) {
         pts.push({ x: nx, y: ny });
       }
@@ -220,6 +225,21 @@ export function resolveBoxFontBinding(el, layoutConfig = {}, signerBindings = []
       tpsStrength: 0,
       source: 'box',
       label: '🖼️ SVG 矢量',
+    };
+  }
+
+  if (el?.kind === 'multisign') {
+    const cnt = Array.isArray(el.signerKeys) ? new Set(el.signerKeys.filter(Boolean)).size : 0;
+    return {
+      type: 'multisign',
+      fontId: 'multisign',
+      offsetXMm: boxOffX,
+      offsetYMm: boxOffY,
+      skewDeg: 0,
+      sizeScale: 1,
+      tpsStrength: boxTps ?? layoutConfig.tpsStrength,
+      source: 'kv',
+      label: `👥 多签名(${cnt}人)`,
     };
   }
 
@@ -400,113 +420,312 @@ function placeSvgComponent(el, binding) {
   return placed;
 }
 
-function typesetGridElement({ el, binding, boxLayoutConfig, fontEngine, rng, ensurePage, enrichBox }) {
-  const cellW = Math.max(4, Number(el.compCellMm || boxLayoutConfig.compCellWidthMm || 8));
-  const cellH = cellW;
-  const rowGap = Math.max(0, Number(el.compRowGapMm ?? boxLayoutConfig.compRowSpacingMm ?? 2.9));
-  const colGap = Math.max(0, Number(el.compColGapMm ?? boxLayoutConfig.compColSpacingMm ?? 0));
-  const cols = Math.max(1, Math.floor((el.widthMm + colGap) / (cellW + colGap)));
-  const rows = Math.max(1, Math.floor((el.heightMm + rowGap) / (cellH + rowGap)));
-  const indentEnabled = Boolean(el.firstLineIndent);
-  const fontSize = Math.min(cellW, cellH) * 0.78 * (binding.sizeScale || 1);
+/**
+ * 多签名流式容器：
+ * 1) 签字人列表去重并直接引用 KV / 连笔签名库；
+ * 2) 容器内流式自动换行，每个单签名作为不可拆分的整体单元，绝不折断；
+ * 3) 每个签名施加明显且自然的独立随机错落（X/Y 偏置、字号微差、倾角、间距起伏）。
+ */
+function typesetMultiSignElement({
+  el,
+  binding,
+  layoutConfig,
+  signerBindings,
+  fontEngine,
+  rng,
+  ensurePage,
+  enrichBox,
+  pageOffset = 0,
+}) {
+  const keys = Array.from(
+    new Set((el.signerKeys || []).map((k) => String(k || '').trim()).filter(Boolean))
+  );
+  if (keys.length === 0) return;
 
+  const baseFontSize = Math.max(4, Number(el.fontSizeMm || 10.5));
+  const charSpacing = Number(el.charSpacingMm ?? 0.8);
+  const lineHeight = Math.max(baseFontSize * 1.25, Number(el.lineHeightMm || baseFontSize * 1.9));
+  const baseGap = Math.max(2, Number(el.itemGapMm ?? 12));
+  const scatter = Math.max(0, Math.min(1.8, Number(el.scatterStrength ?? 0.75)));
   const offX = Number(binding.offsetXMm || 0);
   const offY = Number(binding.offsetYMm || 0);
 
-  let pIdx = 0;
+  const tokens = keys.map((key) => {
+    const itemBinding = resolveBoxFontBinding(
+      { kind: 'signature', text: key, fontId: 'auto' },
+      layoutConfig,
+      signerBindings,
+      fontEngine
+    );
+    const sizeScale = (itemBinding.sizeScale || 1) * (1 + (rng() * 2 - 1) * (0.11 * scatter));
+    const fontSize = Math.max(4, baseFontSize * sizeScale);
+    const skewDeg = Number(itemBinding.skewDeg || 0) + (rng() * 2 - 1) * (5.0 * scatter);
+    const jitterX = (rng() * 2 - 1) * (3.2 * scatter) + Number(itemBinding.offsetXMm || 0);
+    const jitterY = (rng() * 2 - 1) * (3.8 * scatter) + Number(itemBinding.offsetYMm || 0);
+    const tpsStrength = Math.min(
+      0.85,
+      Math.max(0.08, Number(itemBinding.tpsStrength ?? layoutConfig.tpsStrength ?? 0.2) + 0.08 * scatter)
+    );
+    const gapAfter = Math.max(2, baseGap + (rng() * 2 - 1) * (2.6 * scatter));
+
+    if (itemBinding.type === 'signature' && itemBinding.signature) {
+      const aspect = Math.max(0.6, Number(itemBinding.signature.aspectRatio || 2.5));
+      const tokenH = fontSize * 1.35;
+      const tokenW = Math.min(el.widthMm * 0.92, tokenH * aspect);
+      return {
+        key,
+        type: 'signature',
+        itemBinding,
+        fontSize,
+        skewDeg,
+        jitterX,
+        jitterY,
+        tpsStrength,
+        tokenW,
+        tokenH,
+        gapAfter,
+      };
+    }
+
+    const itemConfig = {
+      ...layoutConfig,
+      fontId: itemBinding.fontId,
+      skewDeg,
+      tpsStrength,
+    };
+    const glyphs = Array.from(key).map((ch) => {
+      const glyph = fontEngine.getGlyph(ch, itemConfig);
+      const gw = (glyph.width ?? 0.9) * fontSize;
+      return { char: ch, glyph, width: gw };
+    });
+    const tokenW =
+      glyphs.reduce((sum, g) => sum + g.width, 0) + Math.max(0, glyphs.length - 1) * charSpacing;
+    return {
+      key,
+      type: 'font',
+      itemBinding,
+      itemConfig,
+      glyphs,
+      fontSize,
+      skewDeg,
+      jitterX,
+      jitterY,
+      tpsStrength,
+      tokenW: Math.max(fontSize * 0.8, tokenW),
+      tokenH: fontSize,
+      gapAfter,
+    };
+  });
+
+  // 按整签不可拆散原则进行流式换行
+  const lines = [];
+  let curLine = [];
+  let curWidth = 0;
+  for (const tok of tokens) {
+    const gap = curLine.length > 0 ? curLine[curLine.length - 1].gapAfter : 0;
+    if (curLine.length > 0 && curWidth + gap + tok.tokenW > el.widthMm) {
+      lines.push({ items: curLine, width: curWidth });
+      curLine = [tok];
+      curWidth = tok.tokenW;
+    } else {
+      if (curLine.length > 0) curWidth += gap;
+      curLine.push(tok);
+      curWidth += tok.tokenW;
+    }
+  }
+  if (curLine.length > 0) {
+    lines.push({ items: curLine, width: curWidth });
+  }
+
+  let pIdx = pageOffset;
   let page = ensurePage(pIdx);
   if (!page.textBoxes.some((b) => b.id === el.id)) {
     page.textBoxes.push(enrichBox(el, binding));
   }
 
-  let row = 0;
-  let col = indentEnabled ? 2 : 0;
-  const paragraphs = String(el.text || '').split(/\r?\n/);
+  const align = el.align || 'left';
+  const topPadding = Math.max(0, (Math.min(lineHeight, el.heightMm) - baseFontSize) / 2);
+  let lineTopY = el.yMm + offY + topPadding;
+  const bottomLimit = el.yMm + offY + el.heightMm - baseFontSize * 0.3;
 
-  const advanceRow = () => {
-    row++;
-    if (row >= rows) {
-      if (!el.autoPaginate) return false;
+  for (const line of lines) {
+    if (lineTopY > bottomLimit && lines.length > 1) {
+      if (!el.autoPaginate) break;
       pIdx++;
       page = ensurePage(pIdx);
       if (!page.textBoxes.some((b) => b.id === el.id)) {
         page.textBoxes.push(enrichBox(el, binding));
       }
-      row = 0;
-    }
-    return true;
-  };
-
-  for (let pi = 0; pi < paragraphs.length; pi++) {
-    const chars = Array.from(paragraphs[pi]);
-    if (pi > 0) {
-      col = indentEnabled ? 2 : 0;
-      if (!advanceRow()) return;
+      lineTopY = el.yMm + offY + topPadding;
     }
 
-    for (let i = 0; i < chars.length; i++) {
-      const ch = chars[i];
-      if (ch === '\t') {
-        col += 2;
+    let cursorX = el.xMm + offX;
+    if (align === 'center') {
+      cursorX = el.xMm + offX + Math.max(0, (el.widthMm - line.width) / 2);
+    } else if (align === 'right') {
+      cursorX = el.xMm + offX + Math.max(0, el.widthMm - line.width);
+    }
+
+    for (const tok of line.items) {
+      const drawX = Math.max(el.xMm + 1, Math.min(el.xMm + el.widthMm - tok.tokenW, cursorX + tok.jitterX));
+      const drawY = lineTopY + tok.jitterY;
+      const subBoxId = `${el.id}__${tok.key}`;
+
+      if (tok.type === 'signature') {
+        const subBox = {
+          xMm: drawX,
+          yMm: drawY - (tok.tokenH - baseFontSize) * 0.35,
+          widthMm: tok.tokenW,
+          heightMm: tok.tokenH,
+          align: 'left',
+        };
+        const subBinding = {
+          ...tok.itemBinding,
+          offsetXMm: 0,
+          offsetYMm: 0,
+          skewDeg: tok.skewDeg,
+          tpsStrength: tok.tpsStrength,
+        };
+        const sigStrokes = placeRecordedSignature(
+          tok.itemBinding.signature,
+          subBox,
+          subBinding,
+          layoutConfig,
+          rng
+        );
+        for (const pts of sigStrokes) {
+          page.strokes.push({ points: pts, char: tok.key, charIndex: page.charCount, boxId: subBoxId });
+        }
+        page.charCount += Array.from(tok.key).length;
       } else {
-        if (col >= cols) {
-          col = 0;
-          if (!advanceRow()) return;
+        let cx = drawX;
+        for (const item of tok.glyphs) {
+          const placed = placeGlyphStrokes(
+            item.glyph,
+            cx,
+            drawY,
+            item.width,
+            tok.fontSize,
+            tok.itemConfig,
+            rng
+          );
+          for (const pts of placed) {
+            page.strokes.push({ points: pts, char: item.char, charIndex: page.charCount, boxId: subBoxId });
+          }
+          if (item.char.trim()) page.charCount++;
+          cx += item.width + charSpacing;
         }
-        const cellX = el.xMm + offX + col * (cellW + colGap);
-        const cellY = el.yMm + offY + row * (cellH + rowGap);
-        const glyph = fontEngine.getGlyph(ch, boxLayoutConfig);
-        const glyphW = (glyph.width || 1) * fontSize;
-        const boxX = cellX + (cellW - glyphW) / 2;
-        const boxY = cellY + (cellH - fontSize) / 2;
+      }
 
-        const strokes = placeGlyphStrokes(glyph, boxX, boxY, glyphW, fontSize, boxLayoutConfig, rng);
-        for (const pts of strokes) {
-          page.strokes.push({ points: pts, char: ch, charIndex: page.charCount, boxId: el.id });
-        }
-        if (ch.trim()) page.charCount++;
-        col++;
-      }
-      if (col >= cols && i + 1 < chars.length && POST_PUNCTUATION.has(chars[i + 1])) {
-        continue;
-      }
+      cursorX += tok.tokenW + tok.gapAfter;
     }
+
+    lineTopY += lineHeight;
   }
 }
 
 /**
- * 统一组件式排版引擎：
- * 同张纸张可任意混排全页文本框（自动分页）、独立自由文本框、KV 签名组件与 SVG 矢量图。
+ * 解析批量套打表格文本（支持 Excel 复制的 TSV 制表符格式以及 CSV 逗号格式）。
  */
-export function typesetDocument({ elements, textBoxes, layoutConfig = {}, signerBindings = [], fontEngine }) {
-  const list = Array.isArray(elements)
-    ? elements
-    : Array.isArray(textBoxes)
-      ? textBoxes
-      : [];
+export function parseBatchTableText(rawText) {
+  const clean = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!clean) return { columns: [], rows: [] };
 
-  const { widthMm, heightMm } = resolvePaperDimensions(layoutConfig);
-  const guides = buildPageGuides(layoutConfig, widthMm, heightMm, list);
-  const rng = mulberry32(Number(layoutConfig.randomSeed || 2026));
-  const spacingJitter = Number(layoutConfig.spacingJitterMm || 0);
+  const lines = clean.split('\n').filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return { columns: [], rows: [] };
 
-  const pages = [];
-  const ensurePage = (idx) => {
-    while (pages.length <= idx) {
-      pages.push({
-        pageIndex: pages.length,
-        widthMm,
-        heightMm,
-        guides,
-        textBoxes: [],
-        strokes: [],
-        charCount: 0,
-        bounds: null,
-      });
+  const delimiter = lines[0].includes('\t') ? '\t' : ',';
+  const parseLine = (line) => {
+    if (delimiter === '\t') {
+      return line.split('\t').map((c) => c.trim());
     }
-    return pages[idx];
+    const cells = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        cells.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
   };
-  ensurePage(0);
+
+  const columns = parseLine(lines[0]).map((c, idx) => c || `字段${idx + 1}`);
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const vals = parseLine(lines[i]);
+    if (vals.every((v) => !v)) continue;
+    const rowObj = {};
+    for (let c = 0; c < columns.length; c++) {
+      rowObj[columns[c]] = vals[c] ?? '';
+    }
+    rows.push(rowObj);
+  }
+  return { columns, rows };
+}
+
+/**
+ * 将单行批量套打数据填充到当前画布模板元素副本中。
+ */
+export function applyBatchRowToElements(elements, row = {}) {
+  return (elements || []).map((el) => {
+    const clone = {
+      ...el,
+      ...(Array.isArray(el.signerKeys) ? { signerKeys: [...el.signerKeys] } : {}),
+    };
+    const key = String(el?.name || '').trim();
+    if (!key || !(key in row)) return clone;
+
+    const val = String(row[key] ?? '').trim();
+    if (clone.kind === 'multisign') {
+      clone.signerKeys = Array.from(
+        new Set(
+          val
+            .split(/[,，、;|；\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
+      return clone;
+    }
+
+    if (clone.subkind === 'rmb' && val !== '' && Number.isFinite(Number(val))) {
+      const upper = numberToChineseRmb(Number(val));
+      clone.text = upper || val;
+      clone.rmbAmount = val;
+      return clone;
+    }
+
+    clone.text = val;
+    return clone;
+  });
+}
+
+function typesetSingleTemplate({
+  list,
+  widthMm,
+  heightMm,
+  guides,
+  layoutConfig,
+  signerBindings,
+  fontEngine,
+  rng,
+  ensurePage,
+  pageOffset = 0,
+}) {
+  ensurePage(pageOffset);
 
   const enrichBox = (el, binding) => ({
     ...el,
@@ -521,20 +740,37 @@ export function typesetDocument({ elements, textBoxes, layoutConfig = {}, signer
       return ry !== 0 ? ry : a.xMm - b.xMm;
     });
 
+  const spacingJitter = Number(layoutConfig.spacingJitterMm || 0);
+
   for (const el of sorted) {
     const binding = resolveBoxFontBinding(el, layoutConfig, signerBindings, fontEngine);
+    const firstPage = ensurePage(pageOffset);
 
-    // 保证页面 0 上保留所有可见组件框（即便内容为空也能点击编辑）
-    if (!pages[0].textBoxes.some((b) => b.id === el.id)) {
-      pages[0].textBoxes.push(enrichBox(el, binding));
+    if (!firstPage.textBoxes.some((b) => b.id === el.id)) {
+      firstPage.textBoxes.push(enrichBox(el, binding));
     }
 
     if (binding.type === 'svg') {
       const svgStrokes = placeSvgComponent(el, binding);
       for (const pts of svgStrokes) {
-        pages[0].strokes.push({ points: pts, char: 'SVG', charIndex: pages[0].charCount, boxId: el.id });
+        firstPage.strokes.push({ points: pts, char: 'SVG', charIndex: firstPage.charCount, boxId: el.id });
       }
-      pages[0].charCount += svgStrokes.length;
+      firstPage.charCount += svgStrokes.length;
+      continue;
+    }
+
+    if (el.kind === 'multisign') {
+      typesetMultiSignElement({
+        el,
+        binding,
+        layoutConfig,
+        signerBindings,
+        fontEngine,
+        rng,
+        ensurePage,
+        enrichBox,
+        pageOffset,
+      });
       continue;
     }
 
@@ -550,14 +786,14 @@ export function typesetDocument({ elements, textBoxes, layoutConfig = {}, signer
     if (binding.type === 'signature' && binding.signature) {
       const sigStrokes = placeRecordedSignature(binding.signature, el, binding, boxLayoutConfig, rng);
       for (const pts of sigStrokes) {
-        pages[0].strokes.push({
+        firstPage.strokes.push({
           points: pts,
           char: el.text.trim(),
-          charIndex: pages[0].charCount,
+          charIndex: firstPage.charCount,
           boxId: el.id,
         });
       }
-      pages[0].charCount += Array.from(el.text.trim()).length;
+      firstPage.charCount += Array.from(el.text.trim()).length;
       continue;
     }
 
@@ -570,6 +806,7 @@ export function typesetDocument({ elements, textBoxes, layoutConfig = {}, signer
         rng,
         ensurePage,
         enrichBox,
+        pageOffset,
       });
       continue;
     }
@@ -594,8 +831,8 @@ export function typesetDocument({ elements, textBoxes, layoutConfig = {}, signer
     });
 
     const topPadding = Math.max(0, (Math.min(lineHeight, el.heightMm) - fontSize) / 2);
-    let pIdx = 0;
-    let page = ensurePage(0);
+    let pIdx = pageOffset;
+    let page = ensurePage(pIdx);
     let lineTopY = el.yMm + offY + topPadding;
     const bottomLimit = el.yMm + offY + el.heightMm - fontSize * 0.35;
 
@@ -640,7 +877,83 @@ export function typesetDocument({ elements, textBoxes, layoutConfig = {}, signer
       lineTopY += lineHeight;
     }
   }
+}
 
+/**
+ * 统一组件式排版引擎：
+ * 支持单模板混排（全页文本、收据字段、单签名 KV、多签名流式容器、SVG），也支持传入 `batchRows` 一键展开批量多页套打。
+ */
+export function typesetDocument({
+  elements,
+  textBoxes,
+  layoutConfig = {},
+  signerBindings = [],
+  fontEngine,
+  batchRows = null,
+}) {
+  const list = Array.isArray(elements)
+    ? elements
+    : Array.isArray(textBoxes)
+      ? textBoxes
+      : [];
+
+  const { widthMm, heightMm } = resolvePaperDimensions(layoutConfig);
+  const guides = buildPageGuides(layoutConfig, widthMm, heightMm, list);
+  const rng = mulberry32(Number(layoutConfig.randomSeed || 2026));
+
+  const pages = [];
+  const ensurePage = (idx) => {
+    while (pages.length <= idx) {
+      pages.push({
+        pageIndex: pages.length,
+        widthMm,
+        heightMm,
+        guides,
+        textBoxes: [],
+        strokes: [],
+        charCount: 0,
+        bounds: null,
+      });
+    }
+    return pages[idx];
+  };
+
+  if (Array.isArray(batchRows) && batchRows.length > 0) {
+    for (let rIdx = 0; rIdx < batchRows.length; rIdx++) {
+      const pageOffset = pages.length;
+      const rowEls = applyBatchRowToElements(list, batchRows[rIdx]);
+      typesetSingleTemplate({
+        list: rowEls,
+        widthMm,
+        heightMm,
+        guides,
+        layoutConfig,
+        signerBindings,
+        fontEngine,
+        rng,
+        ensurePage,
+        pageOffset,
+      });
+      for (let pi = pageOffset; pi < pages.length; pi++) {
+        pages[pi].batchRowIndex = rIdx;
+      }
+    }
+  } else {
+    typesetSingleTemplate({
+      list,
+      widthMm,
+      heightMm,
+      guides,
+      layoutConfig,
+      signerBindings,
+      fontEngine,
+      rng,
+      ensurePage,
+      pageOffset: 0,
+    });
+  }
+
+  if (pages.length === 0) ensurePage(0);
   for (const p of pages) {
     p.bounds = computePageBounds(p.strokes, widthMm, heightMm, p.textBoxes);
   }

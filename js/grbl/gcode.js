@@ -154,8 +154,8 @@ export function buildPenCommands(config) {
 
   if (penType === 'stepper') {
     return {
-      up: [`G1 G90 Z${formatNum(penUp)} F${formatNum(penSpeed, 0)}`],
-      down: [`G1 G90 Z${formatNum(penDown)} F${formatNum(penSpeed, 0)}`],
+      up: [`G1 G90 Z${formatNum(penUp, 2)} F${formatNum(penSpeed, 0)}`],
+      down: [`G1 G90 Z${formatNum(penDown, 2)} F${formatNum(penSpeed, 0)}`],
     };
   }
 
@@ -180,15 +180,93 @@ export function buildPenCommands(config) {
   };
 }
 
+function simplifyMmPolyline(pts, tolMm) {
+  if (!Array.isArray(pts) || pts.length <= 2 || tolMm <= 0) return pts;
+  const rdp = (arr) => {
+    if (arr.length <= 2) return arr;
+    const a = arr[0];
+    const b = arr[arr.length - 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    let maxD = -1;
+    let maxIdx = 0;
+    for (let i = 1; i < arr.length - 1; i++) {
+      const p = arr[i];
+      const d =
+        lenSq === 0
+          ? Math.hypot(p.x - a.x, p.y - a.y)
+          : Math.abs((p.y - a.y) * dx - (p.x - a.x) * dy) / Math.sqrt(lenSq);
+      if (d > maxD) {
+        maxD = d;
+        maxIdx = i;
+      }
+    }
+    if (maxD > tolMm) {
+      return rdp(arr.slice(0, maxIdx + 1)).slice(0, -1).concat(rdp(arr.slice(maxIdx)));
+    }
+    return [a, b];
+  };
+  return rdp(pts);
+}
+
 /**
- * 为单页排版结果生成完整的 Grbl_ESP32 G-code。
+ * 保持单字内部笔顺不变，仅将同一页面内不同组件之间的书写顺序按就近路径排序以减少空驶。
+ */
+function optimizeStrokeBoxOrder(strokes) {
+  if (!strokes || strokes.length <= 2) return strokes;
+  const groups = [];
+  const groupByKey = new Map();
+  for (let i = 0; i < strokes.length; i++) {
+    const s = strokes[i];
+    const pts = s.points || [];
+    if (pts.length < 2) continue;
+    const key = s.boxId || `__anon_${i}`;
+    let g = groupByKey.get(key);
+    if (!g) {
+      g = { key, strokes: [], start: pts[0], end: pts[pts.length - 1] };
+      groupByKey.set(key, g);
+      groups.push(g);
+    }
+    g.strokes.push(s);
+    g.end = pts[pts.length - 1];
+  }
+  if (groups.length <= 1) return strokes;
+
+  const remaining = [...groups];
+  const ordered = [];
+  let cur = { x: 0, y: 0 };
+  while (remaining.length > 0) {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      const d = Math.hypot(remaining[i].start.x - cur.x, remaining[i].start.y - cur.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    const chosen = remaining.splice(bestIdx, 1)[0];
+    ordered.push(...chosen.strokes);
+    cur = chosen.end;
+  }
+  return ordered;
+}
+
+/**
+ * 为单页排版结果生成完整的 Grbl_ESP32 G-code（含毫米级抽稀、模态压缩、近端连笔与空驶优化）。
  */
 export function generatePageGcode(page, config) {
   const lines = [];
   const writeSpeed = Number(config.writeSpeed || 8000);
   const travelSpeed = Number(config.travelSpeed || 10000);
   const pauseTime = Number(config.pauseTime || 0);
+  const pauseOnPenUp = Boolean(config.pauseOnPenUp);
   const rapidMode = config.rapidMode === 'G1' ? 'G1' : 'G0';
+  const compact = config.compactGcode !== false;
+  const coordDigits = compact ? 2 : 3;
+  const tolMm = Math.max(0, Number(config.simplifyToleranceMm ?? 0.1));
+  const connectGapMm = Math.max(0, Number(config.connectGapMm ?? 0.5));
   const pen = buildPenCommands(config);
 
   // 1. 初始化头
@@ -202,6 +280,7 @@ export function generatePageGcode(page, config) {
 
   let drawDist = 0;
   let travelDist = 0;
+  let penDownCount = 0;
   let curMx = 0;
   let curMy = 0;
   let minMx = Infinity;
@@ -209,16 +288,75 @@ export function generatePageGcode(page, config) {
   let maxMx = -Infinity;
   let maxMy = -Infinity;
 
-  const strokes = page.strokes || [];
+  const rawStrokes = page.strokes || [];
+  const strokes =
+    config.optimizeBoxOrder !== false ? optimizeStrokeBoxOrder(rawStrokes) : rawStrokes;
   const strokeLineRanges = [];
 
-  for (const stroke of strokes) {
-    const pts = stroke.points || [];
-    if (pts.length < 2) continue;
+  let penIsDown = false;
+  let prevBoxId = null;
+  let lastMotion = '';
+  let lastFeed = -1;
+
+  for (let sIdx = 0; sIdx < strokes.length; sIdx++) {
+    const stroke = strokes[sIdx];
+    const pts = simplifyMmPolyline(stroke.points || [], tolMm);
+    if (!pts || pts.length < 2) continue;
 
     const startLineIdx = lines.length;
     const p0 = mapPageToMachine(pts[0].x, pts[0].y, page.widthMm, page.heightMm, config);
-    travelDist += Math.hypot(p0.x - curMx, p0.y - curMy);
+    const gap = Math.hypot(p0.x - curMx, p0.y - curMy);
+
+    const canBridge =
+      penIsDown &&
+      connectGapMm > 0 &&
+      prevBoxId &&
+      stroke.boxId === prevBoxId &&
+      gap <= connectGapMm;
+
+    if (canBridge) {
+      drawDist += gap;
+      if (gap > 0.02) {
+        const needHeader = !compact || lastMotion !== 'G1' || lastFeed !== writeSpeed;
+        lines.push(
+          needHeader
+            ? `G1 X${formatNum(p0.x, coordDigits)} Y${formatNum(p0.y, coordDigits)} F${formatNum(writeSpeed, 0)}`
+            : `X${formatNum(p0.x, coordDigits)} Y${formatNum(p0.y, coordDigits)}`
+        );
+        lastMotion = 'G1';
+        lastFeed = writeSpeed;
+      }
+    } else {
+      if (penIsDown) {
+        lines.push(...pen.up);
+        penIsDown = false;
+        lastMotion = '';
+        lastFeed = config.penType === 'stepper' ? Number(config.penSpeed || 7000) : lastFeed;
+        if (pauseTime > 0 && pauseOnPenUp) {
+          lines.push(`G4 P${formatNum(pauseTime, 3)}`);
+        }
+      }
+
+      travelDist += gap;
+      if (rapidMode === 'G1') {
+        lines.push(`G1 X${formatNum(p0.x, coordDigits)} Y${formatNum(p0.y, coordDigits)} F${formatNum(travelSpeed, 0)}`);
+        lastMotion = 'G1';
+        lastFeed = travelSpeed;
+      } else {
+        lines.push(`G0 X${formatNum(p0.x, coordDigits)} Y${formatNum(p0.y, coordDigits)}`);
+        lastMotion = 'G0';
+      }
+
+      lines.push(...pen.down);
+      penDownCount++;
+      penIsDown = true;
+      lastMotion = config.penType === 'stepper' ? 'G1' : lastMotion;
+      lastFeed = config.penType === 'stepper' ? Number(config.penSpeed || 7000) : lastFeed;
+      if (pauseTime > 0) {
+        lines.push(`G4 P${formatNum(pauseTime, 3)}`);
+      }
+    }
+
     curMx = p0.x;
     curMy = p0.y;
     minMx = Math.min(minMx, curMx);
@@ -226,38 +364,38 @@ export function generatePageGcode(page, config) {
     maxMx = Math.max(maxMx, curMx);
     maxMy = Math.max(maxMy, curMy);
 
-    if (rapidMode === 'G1') {
-      lines.push(`G1 X${formatNum(p0.x)} Y${formatNum(p0.y)} F${formatNum(travelSpeed, 0)}`);
-    } else {
-      lines.push(`G0 X${formatNum(p0.x)} Y${formatNum(p0.y)}`);
-    }
-
-    lines.push(...pen.down);
-    if (pauseTime > 0) {
-      lines.push(`G4 P${formatNum(pauseTime, 3)}`);
-    }
-
     for (let i = 1; i < pts.length; i++) {
       const pm = mapPageToMachine(pts[i].x, pts[i].y, page.widthMm, page.heightMm, config);
-      drawDist += Math.hypot(pm.x - curMx, pm.y - curMy);
+      const seg = Math.hypot(pm.x - curMx, pm.y - curMy);
+      if (compact && seg < 0.02 && i < pts.length - 1) continue;
+      drawDist += seg;
       curMx = pm.x;
       curMy = pm.y;
       minMx = Math.min(minMx, curMx);
       minMy = Math.min(minMy, curMy);
       maxMx = Math.max(maxMx, curMx);
       maxMy = Math.max(maxMy, curMy);
-      lines.push(`G1 X${formatNum(pm.x)} Y${formatNum(pm.y)} F${formatNum(writeSpeed, 0)}`);
+
+      const needFeed = lastFeed !== writeSpeed;
+      const needMotion = !compact || lastMotion !== 'G1' || needFeed;
+      lines.push(
+        needMotion
+          ? `G1 X${formatNum(pm.x, coordDigits)} Y${formatNum(pm.y, coordDigits)} F${formatNum(writeSpeed, 0)}`
+          : `X${formatNum(pm.x, coordDigits)} Y${formatNum(pm.y, coordDigits)}`
+      );
+      lastMotion = 'G1';
+      lastFeed = writeSpeed;
     }
 
-    lines.push(...pen.up);
-    if (pauseTime > 0) {
-      lines.push(`G4 P${formatNum(pauseTime, 3)}`);
-    }
+    prevBoxId = stroke.boxId || null;
     strokeLineRanges.push({ start: startLineIdx, end: lines.length - 1 });
   }
 
   // 3. 结束尾
   lines.push(...pen.up);
+  if (pauseTime > 0 && pauseOnPenUp) {
+    lines.push(`G4 P${formatNum(pauseTime, 3)}`);
+  }
   const donePos = config.writeDonePos || 'origin';
   if (donePos === 'origin') {
     lines.push('G90 G0 X0 Y0');
@@ -265,7 +403,7 @@ export function generatePageGcode(page, config) {
     const axis = (config.pageXAxis || 'X').toUpperCase();
     const sign = Number(config.pageXSign ?? 1);
     const val = -20 * sign;
-    lines.push(axis === 'X' ? `G90 G0 X${formatNum(val)} Y0` : `G90 G0 X0 Y${formatNum(val)}`);
+    lines.push(axis === 'X' ? `G90 G0 X${formatNum(val, 2)} Y0` : `G90 G0 X0 Y${formatNum(val, 2)}`);
   }
 
   if (config.customEndGcode) {
@@ -278,7 +416,7 @@ export function generatePageGcode(page, config) {
 
   const drawSec = drawDist / Math.max(100, writeSpeed / 60);
   const travelSec = travelDist / Math.max(100, travelSpeed / 60);
-  const penTransitions = strokes.length * (0.12 + (pauseTime > 0 ? pauseTime * 2 : 0));
+  const penTransitions = penDownCount * (0.12 + (pauseTime > 0 ? pauseTime * (pauseOnPenUp ? 2 : 1) : 0));
 
   return {
     lines,
@@ -286,6 +424,7 @@ export function generatePageGcode(page, config) {
     strokeLineRanges,
     stats: {
       strokeCount: strokes.length,
+      penDownCount,
       charCount: page.charCount || 0,
       lineCount: lines.length,
       drawDistanceMm: Math.round(drawDist * 10) / 10,
@@ -331,6 +470,7 @@ export function parseGcodeToPreviewPage(gcodeText, config) {
   const rawLines = String(gcodeText || '').split(/\r?\n/);
   const lines = [];
   let absMode = true;
+  let lastMotionRapid = false;
   let pos = { x: 0, y: 0, z: 0 };
   let penIsDown = false;
   let activeStroke = null;
@@ -412,7 +552,9 @@ export function parseGcodeToPreviewPage(gcodeText, config) {
     if (nx !== null || ny !== null) {
       const tx = nx !== null ? (absMode ? nx : pos.x + nx) : pos.x;
       const ty = ny !== null ? (absMode ? ny : pos.y + ny) : pos.y;
-      const isRapid = /\bG0\b|\bG00\b/.test(clean);
+      if (/\bG0\b|\bG00\b/.test(clean)) lastMotionRapid = true;
+      else if (/\bG1\b|\bG01\b/.test(clean)) lastMotionRapid = false;
+      const isRapid = lastMotionRapid;
       pos.x = tx;
       pos.y = ty;
       const pt = toPagePoint(pos);

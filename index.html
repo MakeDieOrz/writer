@@ -9,7 +9,7 @@
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EG%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261208r5" />
+  <link rel="stylesheet" href="./css/style.css?v=20261208r6" />
 </head>
 <body>
   <!-- 顶部主控制栏 -->
@@ -82,6 +82,10 @@
               <span class="palette-ico">✍️</span>
               <span>签名组件</span>
             </button>
+            <button type="button" class="palette-item palette-multisig" draggable="true" data-comp-kind="multisign" title="多签名容器：从 KV 去重勾选多人，自动换行不拆散">
+              <span class="palette-ico">👥</span>
+              <span>多签名框</span>
+            </button>
             <button type="button" class="palette-item" draggable="true" data-comp-kind="rmb" title="自动转换中文人民币大写">
               <span class="palette-ico">💰</span>
               <span>金额大写</span>
@@ -90,9 +94,9 @@
               <span class="palette-ico">📅</span>
               <span>日期框</span>
             </button>
-            <button type="button" class="palette-item palette-full" draggable="true" data-comp-kind="svg" title="添加矢量 SVG 图形组件">
+            <button type="button" class="palette-item" draggable="true" data-comp-kind="svg" title="添加矢量 SVG 图形组件">
               <span class="palette-ico">🖼️</span>
-              <span>导入矢量 SVG 组件</span>
+              <span>SVG 矢量</span>
             </button>
           </div>
           <input id="import-svg-input" type="file" accept=".svg,image/svg+xml" hidden />
@@ -126,6 +130,10 @@
               <span id="font-count-badge" class="pill-count">17</span>
             </button>
             <button id="open-recorder-btn" type="button" class="btn btn-sm btn-ghost preset-btn">✍️ 录制连笔签名</button>
+            <button id="open-batch-dialog-btn" type="button" class="btn btn-sm btn-ghost preset-btn">
+              <span>📑 批量多页套打</span>
+              <span id="batch-count-badge" class="pill-count">单页</span>
+            </button>
             <label class="btn btn-sm btn-ghost file-btn preset-btn">
               <span>📥 导入外部 G-code</span>
               <input id="import-gcode-input" type="file" accept=".gcode,.gco,.g,.nc,.ngc,.tap,.txt" hidden />
@@ -271,6 +279,31 @@
                 </div>
               </div>
 
+              <!-- 多签名流式容器专属：仅从 KV/签名库去重勾选，不可直接编辑单项 -->
+              <div id="prop-multisign-section" class="multisign-inspector-box hidden">
+                <div class="inline-row wrap-row">
+                  <span class="helper-text" style="font-weight:600;flex:1">从 KV 库去重勾选签字人（流式不拆散）：</span>
+                  <button id="ms-open-kv-btn" type="button" class="btn btn-xs btn-ghost">管理 KV</button>
+                </div>
+                <div class="inline-row wrap-row">
+                  <input id="ms-signer-search" type="search" class="input-xs" placeholder="搜索签字人..." style="flex:1;min-width:90px" />
+                  <button id="ms-select-all-btn" type="button" class="btn btn-xs btn-ghost">全选</button>
+                  <button id="ms-clear-all-btn" type="button" class="btn btn-xs btn-ghost">清空</button>
+                  <button id="ms-shuffle-btn" type="button" class="btn btn-xs btn-ghost" title="打乱签名先后顺序">打乱</button>
+                </div>
+                <div id="ms-signer-checklist" class="ms-checklist"></div>
+                <div class="form-grid two-col" style="margin-top:4px">
+                  <label class="field">
+                    <span>签名间距 (mm)</span>
+                    <input id="ms-item-gap" type="number" min="2" max="40" step="1" value="12" />
+                  </label>
+                  <label class="field">
+                    <span>错落随机度 (<span id="val-ms-scatter">75%</span>)</span>
+                    <input id="ms-scatter" type="range" min="0" max="1.6" step="0.05" value="0.75" />
+                  </label>
+                </div>
+              </div>
+
               <!-- 金额组件专属：数字转大写 -->
               <div id="prop-rmb-section" class="rmb-helper hidden">
                 <input id="rmb-input" type="number" step="0.01" min="0" class="input-xs mono" placeholder="输入金额如 1280.5" style="flex:1" />
@@ -289,7 +322,7 @@
               <span class="card-title">字体、样式与偏移</span>
             </div>
             <div class="form-grid">
-              <label class="field">
+              <label id="box-font-wrap" class="field">
                 <span>字体 / 签名绑定</span>
                 <select id="box-font-id"></select>
               </label>
@@ -317,11 +350,11 @@
                   <option value="right">右对齐</option>
                 </select>
               </label>
-              <label class="field">
+              <label id="box-skew-wrap" class="field">
                 <span>倾斜角 (°)</span>
                 <input id="box-skew" type="number" min="-25" max="25" step="0.5" value="0" />
               </label>
-              <label class="field">
+              <label id="box-tps-wrap" class="field">
                 <span>独立 TPS (0~1)</span>
                 <input id="box-tps" type="number" min="0" max="1" step="0.05" placeholder="随全局" />
               </label>
@@ -333,7 +366,7 @@
                 <span>框内 Y 偏移 (mm)</span>
                 <input id="box-offset-y" type="number" step="0.2" value="0" />
               </label>
-              <label class="field full-span">
+              <label id="box-layout-style-wrap" class="field full-span">
                 <span>排版模式</span>
                 <select id="box-layout-style">
                   <option value="flow">流式排版</option>
@@ -347,11 +380,11 @@
             </div>
 
             <div class="form-row-checks">
-              <label class="checkbox-inline">
+              <label id="box-wrap-lbl" class="checkbox-inline">
                 <input id="box-wrap" type="checkbox" checked />
                 <span>换行</span>
               </label>
-              <label class="checkbox-inline">
+              <label id="box-indent-lbl" class="checkbox-inline">
                 <input id="box-indent" type="checkbox" />
                 <span>首行缩进</span>
               </label>
@@ -476,6 +509,15 @@
               <span class="card-title">全局手写自然度 (TPS)</span>
               <button id="reroll-seed-btn" type="button" class="btn btn-xs btn-ghost">重随机</button>
             </div>
+            <div class="form-grid" style="margin-bottom:6px">
+              <label class="field">
+                <span>TTF 手写体抽线策略</span>
+                <select id="ttf-stroke-mode">
+                  <option value="median_fit">标准笔顺贴合墨迹（推荐，不断笔/不乱拐）</option>
+                  <option value="skeleton_graph">纯拓扑骨架提取（保留连笔字形）</option>
+                </select>
+              </label>
+            </div>
             <div class="form-row-checks">
               <label class="checkbox-inline">
                 <input id="stroke-smooth" type="checkbox" checked />
@@ -484,24 +526,24 @@
             </div>
             <div class="form-grid two-col">
               <label class="field">
-                <span>TPS 形变 (<span id="val-tps-strength">35%</span>)</span>
-                <input id="tps-strength" type="range" min="0" max="1" step="0.05" value="0.35" />
+                <span>TPS 形变 (<span id="val-tps-strength">18%</span>)</span>
+                <input id="tps-strength" type="range" min="0" max="1" step="0.02" value="0.18" />
               </label>
               <label class="field">
                 <span>字号微变 (<span id="val-size-jitter">4%</span>)</span>
                 <input id="size-jitter" type="range" min="0" max="0.2" step="0.01" value="0.04" />
               </label>
               <label class="field">
-                <span>倾角抖动 (<span id="val-angle-jitter">1.8°</span>)</span>
-                <input id="angle-jitter" type="range" min="0" max="10" step="0.2" value="1.8" />
+                <span>倾角抖动 (<span id="val-angle-jitter">1.5°</span>)</span>
+                <input id="angle-jitter" type="range" min="0" max="10" step="0.2" value="1.5" />
               </label>
               <label class="field">
-                <span>基线起伏 (<span id="val-baseline-jitter">0.25mm</span>)</span>
-                <input id="baseline-jitter" type="range" min="0" max="2" step="0.05" value="0.25" />
+                <span>基线起伏 (<span id="val-baseline-jitter">0.2mm</span>)</span>
+                <input id="baseline-jitter" type="range" min="0" max="2" step="0.05" value="0.2" />
               </label>
               <label class="field full-span">
-                <span>笔迹微颤 (<span id="val-stroke-noise">0.05mm</span>)</span>
-                <input id="stroke-noise" type="range" min="0" max="0.3" step="0.01" value="0.05" />
+                <span>弧度漂移 (<span id="val-stroke-noise">0mm</span>)</span>
+                <input id="stroke-noise" type="range" min="0" max="0.2" step="0.01" value="0" />
               </label>
             </div>
           </section>
@@ -529,9 +571,22 @@
 
           <div class="exec-actions">
             <button id="start-write-btn" type="button" class="btn btn-primary">▶ 开始书写当前页</button>
-            <button id="pause-write-btn" type="button" class="btn btn-warning" disabled>⏸ 暂停</button>
-            <button id="stop-write-btn" type="button" class="btn btn-danger" disabled>⏹ 急停复位</button>
+            <button id="start-batch-write-btn" type="button" class="btn btn-sm btn-ghost" disabled>📚 批量写全部页（换纸暂停）</button>
+            <div class="exec-sub-actions">
+              <button id="pause-write-btn" type="button" class="btn btn-warning" disabled>⏸ 暂停</button>
+              <button id="stop-write-btn" type="button" class="btn btn-danger" disabled>⏹ 急停复位</button>
+            </div>
           </div>
+
+          <label class="field" style="margin-top:2px">
+            <span>速度与质量优化档位</span>
+            <select id="speed-profile">
+              <option value="fine">精写模式（高保真笔锋）</option>
+              <option value="standard" selected>标准均衡（模态压缩+抽稀+近连，推荐）</option>
+              <option value="fast">极速批量（高频连写提速）</option>
+              <option value="custom">自定义微调</option>
+            </select>
+          </label>
 
           <div class="exec-sub-actions">
             <button id="patrol-btn" type="button" class="btn btn-sm btn-ghost" title="抬笔绕当前页内容边界走一圈检查纸张位置">📐 物理巡边</button>
@@ -715,6 +770,14 @@
                 <span>全局 Y 偏移</span>
                 <input id="offset-y" type="number" step="0.5" value="0" />
               </label>
+              <label class="field">
+                <span>路径抽稀 (mm)</span>
+                <input id="simplify-tol" type="number" min="0" max="0.6" step="0.02" value="0.1" />
+              </label>
+              <label class="field">
+                <span>近笔免抬 (mm)</span>
+                <input id="connect-gap" type="number" min="0" max="3" step="0.1" value="0.5" />
+              </label>
             </div>
 
             <div class="form-row-checks">
@@ -725,6 +788,18 @@
               <label class="checkbox-inline">
                 <input id="auto-set-origin" type="checkbox" />
                 <span>自动设原点 (G92)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="compact-gcode" type="checkbox" checked />
+                <span>精简模态 G-code</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="optimize-box-order" type="checkbox" checked />
+                <span>组件就近排序</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="pause-on-penup" type="checkbox" />
+                <span>抬笔后也停顿</span>
               </label>
             </div>
           </div>
@@ -852,6 +927,7 @@
     <div class="modal-foot">
       <div class="spacer"></div>
       <button id="gcode-copy-btn" type="button" class="btn btn-ghost">复制全部</button>
+      <button id="gcode-download-all-btn" type="button" class="btn btn-ghost hidden">打包下载全部</button>
       <button id="gcode-download-btn" type="button" class="btn btn-primary">下载 .gcode</button>
     </div>
   </dialog>
@@ -877,6 +953,34 @@
           <div id="rec-sig-chips" class="sig-chips-row"></div>
         </div>
 
+        <div class="inline-row wrap-row">
+          <label class="btn btn-xs btn-ghost file-btn">
+            📷 上传签名图片自动抽单线
+            <input id="rec-sig-img-input" type="file" accept="image/*" hidden />
+          </label>
+          <span class="helper-text">支持白纸黑字拍照 / 透明 PNG，提取后可直接在下方撤销微修</span>
+        </div>
+
+        <div id="rec-sig-img-controls" class="img-extract-bar hidden">
+          <label class="field" style="min-width:130px;flex:1">
+            <span>二值化阈值偏移 (<span id="val-rec-sig-thresh">0</span>)</span>
+            <input id="rec-sig-img-thresh" type="range" min="-45" max="45" step="1" value="0" />
+          </label>
+          <label class="field" style="width:86px">
+            <span>滤除碎噪</span>
+            <input id="rec-sig-img-noise" type="number" min="1" max="40" step="1" value="6" />
+          </label>
+          <label class="checkbox-inline compact-check">
+            <input id="rec-sig-img-adaptive" type="checkbox" checked />
+            <span>自适应去阴影</span>
+          </label>
+          <label class="checkbox-inline compact-check">
+            <input id="rec-sig-img-invert" type="checkbox" />
+            <span>白字黑底</span>
+          </label>
+          <button id="rec-sig-img-clear-bg" type="button" class="btn btn-xs btn-ghost">隐藏底图</button>
+        </div>
+
         <canvas id="rec-sig-pad" width="460" height="170" class="rec-sig-pad"></canvas>
 
         <div class="inline-row wrap-row">
@@ -894,6 +998,19 @@
       <div class="rec-layout">
         <div class="rec-pad-col">
           <canvas id="rec-pad" width="280" height="280" class="rec-pad"></canvas>
+          <div class="inline-row wrap-row" style="margin-top:6px">
+            <label class="btn btn-xs btn-ghost file-btn">
+              📷 传图抽单线
+              <input id="rec-char-img-input" type="file" accept="image/*" hidden />
+            </label>
+            <div id="rec-char-img-controls" class="inline-row hidden" style="flex:1">
+              <input id="rec-char-img-thresh" type="range" min="-45" max="45" step="1" value="0" style="flex:1" title="提取阈值偏移" />
+              <label class="checkbox-inline compact-check">
+                <input id="rec-char-img-adaptive" type="checkbox" checked />
+                <span>自适应</span>
+              </label>
+            </div>
+          </div>
           <div class="inline-row" style="margin-top:8px">
             <button id="rec-undo-btn" type="button" class="btn btn-sm btn-ghost">撤销一笔</button>
             <button id="rec-clear-btn" type="button" class="btn btn-sm btn-ghost">清空</button>
@@ -1114,33 +1231,94 @@
     </div>
   </dialog>
 
+  <!-- 弹窗 7: 批量多页套打数据表（场景 B） -->
+  <dialog id="batch-dialog" class="modal modal-wide">
+    <div class="modal-head">
+      <h2>批量多页签名与套打（单模板 + 多行数据 → 第 1~N 页）</h2>
+      <button id="batch-close-btn" type="button" class="btn btn-icon">✕</button>
+    </div>
+    <div class="modal-scroll">
+      <div class="card" style="margin-bottom:10px">
+        <div class="card-head">
+          <span class="card-title">第 1 步：粘贴 Excel 多列表格或导入 CSV（第一行为组件名称）</span>
+          <div class="card-actions">
+            <button id="batch-fill-sample-btn" type="button" class="btn btn-xs btn-ghost">填入当前模板 3 份示例</button>
+            <label class="btn btn-xs btn-ghost file-btn">
+              导入 CSV
+              <input id="batch-csv-file" type="file" accept=".csv,.tsv,.txt" hidden />
+            </label>
+          </div>
+        </div>
+        <div id="batch-fields-hint" class="resolved-pill" style="margin-bottom:6px"></div>
+        <textarea id="batch-csv-input" rows="6" class="mono" placeholder="首行写画布组件名称（如：交款单位,人民币大写,收款人签名），每行一条记录，可直接从 Excel 全选复制粘贴..."></textarea>
+        <div class="helper-text" style="margin-top:4px">若存在「人民币大写」列且填入数字（如 1280.5），将自动转换为中文大写；若存在「多签名框」列，可用逗号或顿号分隔多名签字人；每个签名均自动套用 KV 字体或已录连笔笔迹。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">第 2 步：解析预览</span>
+          <span id="batch-preview-meta" class="helper-text mono">尚未解析数据</span>
+        </div>
+        <div id="batch-preview-wrap" class="batch-preview-wrap">
+          <div class="muted-cell">在上方输入或填入示例后，此处显示匹配情况（支持自动展开第 1 页 ~ 第 N 页）</div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button id="batch-disable-btn" type="button" class="btn btn-ghost">恢复单页设计模式</button>
+      <div class="spacer"></div>
+      <button id="batch-apply-btn" type="button" class="btn btn-primary">⚡ 生成多页预览</button>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 8: 逐页换纸连续书写引导 -->
+  <dialog id="paper-swap-dialog" class="modal">
+    <div class="modal-head">
+      <h2 id="swap-dialog-title">第 1 页已完成，请更换第 2 页纸张</h2>
+    </div>
+    <div class="modal-body">
+      <div id="swap-dialog-meta" class="resolved-pill"></div>
+      <p class="helper-text" style="margin-top:8px">笔头已抬笔并按归位配置复位。请放好下一页纸张后，可先点击「巡边校准」确认对齐，再点「换好纸，写下一页」。</p>
+      <div class="inline-row wrap-row" style="margin-top:10px">
+        <button id="swap-patrol-btn" type="button" class="btn btn-sm btn-ghost">📐 巡边校准下一页</button>
+        <button id="swap-retry-btn" type="button" class="btn btn-sm btn-ghost">🔁 重写上一页</button>
+        <button id="swap-skip-btn" type="button" class="btn btn-sm btn-ghost">⏭ 跳过此页</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button id="swap-abort-btn" type="button" class="btn btn-danger">⏹ 结束批量</button>
+      <div class="spacer"></div>
+      <button id="swap-next-btn" type="button" class="btn btn-primary">▶ 换好纸，写下一页</button>
+    </div>
+  </dialog>
+
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261208r5",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r5",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r5",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r5",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r5",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r5",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r5",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r5",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r5",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r5",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r5",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r5",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261208r5",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r5",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r5",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r5",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r5",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r5",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r5",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r5",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r5"
+      "./js/app.js": "./js/app.js?v=20261208r6",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r6",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r6",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r6",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r6",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r6",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r6",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r6",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r6",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r6",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r6",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r6",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261208r6",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r6",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r6",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r6",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r6",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r6",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r6",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r6",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r6"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261208r5"></script>
+  <script type="module" src="./js/app.js?v=20261208r6"></script>
 </body>
 </html>

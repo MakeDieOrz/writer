@@ -1369,6 +1369,96 @@ dialog.modal::backdrop {
   gap: 6px;
 }
 
+.palette-item.palette-multisig:hover {
+  border-color: #0891b2;
+  background: rgba(8, 145, 178, 0.12);
+}
+
+.kind-badge.is-multisig {
+  background: rgba(8, 145, 178, 0.14);
+  color: #0891b2;
+}
+
+.multisign-inspector-box {
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px dashed rgba(8, 145, 178, 0.48);
+  background: rgba(8, 145, 178, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ms-check-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  cursor: pointer;
+  font-size: 11.5px;
+}
+
+.ms-check-item.is-checked {
+  border-color: #0891b2;
+  background: rgba(8, 145, 178, 0.1);
+}
+
+.ms-check-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.ms-check-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 115px;
+}
+
+.img-extract-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+}
+
+.batch-preview-wrap {
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.batch-preview-wrap table th.is-matched {
+  color: var(--success);
+}
+
+.batch-preview-wrap table th.is-unmatched {
+  color: var(--text-muted);
+}
+
 .scan-info {
   min-width: 0;
   flex: 1;

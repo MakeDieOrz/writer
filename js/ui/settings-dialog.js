@@ -130,6 +130,21 @@ export class FirmwareDialogController {
       return;
     }
 
+    const SPEED_KEYS = new Set([
+      '$11',
+      '$110',
+      '$111',
+      '$112',
+      '$120',
+      '$121',
+      '$122',
+      '$X/MaxRate',
+      '$Y/MaxRate',
+      '$Z/MaxRate',
+      '$X/Acceleration',
+      '$Y/Acceleration',
+      '$Z/Acceleration',
+    ]);
     this.tbody.innerHTML = '';
     for (const row of filtered) {
       const tr = document.createElement('tr');
@@ -152,7 +167,7 @@ export class FirmwareDialogController {
       tdVal.appendChild(input);
 
       const tdDesc = document.createElement('td');
-      tdDesc.textContent = row.description || '—';
+      tdDesc.textContent = `${row.description || '—'}${SPEED_KEYS.has(row.key) ? ' ⚡提速关键' : ''}`;
 
       tr.append(tdKey, tdVal, tdDesc);
       this.tbody.appendChild(tr);
@@ -393,14 +408,16 @@ export class Esp32DialogController {
 }
 
 export class GcodeDialogController {
-  constructor(dialog, onToast) {
+  constructor(dialog, onToast, getAllPagesGcode = null) {
     this.dialog = dialog;
     this.onToast = onToast;
+    this.getAllPagesGcode = getAllPagesGcode;
     this._gcodeText = '';
     this._fileName = 'writing.gcode';
 
     this.metaEl = dialog.querySelector('#gcode-meta');
     this.preEl = dialog.querySelector('#gcode-preview-text');
+    this.downloadAllBtn = dialog.querySelector('#gcode-download-all-btn');
 
     enableLightDismiss(dialog);
 
@@ -414,21 +431,43 @@ export class GcodeDialogController {
       }
     });
     dialog.querySelector('#gcode-download-btn').addEventListener('click', () => {
-      const blob = new Blob([this._gcodeText], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = this._fileName;
-      a.click();
-      URL.revokeObjectURL(url);
+      this._triggerDownload(this._fileName, this._gcodeText);
+    });
+    this.downloadAllBtn?.addEventListener('click', () => {
+      const pagesList = this.getAllPagesGcode?.() || [];
+      if (pagesList.length <= 1) return;
+      const combined = pagesList
+        .map(
+          (g, idx) =>
+            `; === 第 ${idx + 1} / ${pagesList.length} 页 ===\n${g.text}\n${
+              idx < pagesList.length - 1 ? 'M0 ; 请更换下一页纸张\n' : ''
+            }`
+        )
+        .join('\n');
+      this._triggerDownload(`all_${pagesList.length}_pages.gcode`, combined);
+      this.onToast(`已打包导出全部 ${pagesList.length} 页 G-code`, 'success');
     });
   }
 
-  open(gcodeResult, pageIndex) {
+  _triggerDownload(fileName, content) {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  open(gcodeResult, pageIndex, totalPages = 1) {
     this._gcodeText = gcodeResult.text || '';
     this._fileName = `page_${pageIndex + 1}.gcode`;
     const st = gcodeResult.stats || {};
-    this.metaEl.textContent = `第 ${pageIndex + 1} 页 | ${st.lineCount || 0} 行 | 书写 ${st.drawDistanceMm || 0} mm | 空驶 ${st.travelDistanceMm || 0} mm | 预计 ${st.estimatedSeconds || 0} 秒`;
+    this.metaEl.textContent = `第 ${pageIndex + 1}/${Math.max(1, totalPages)} 页 | ${st.lineCount || 0} 行 | 落笔 ${st.penDownCount ?? st.strokeCount ?? 0} 次 | 书写 ${st.drawDistanceMm || 0} mm | 空驶 ${st.travelDistanceMm || 0} mm | 预计 ${st.estimatedSeconds || 0} 秒`;
+    if (this.downloadAllBtn) {
+      this.downloadAllBtn.classList.toggle('hidden', totalPages <= 1);
+      this.downloadAllBtn.textContent = `打包下载全部 (${totalPages}页)`;
+    }
     // 防止百万行渲染卡死 DOM：超过 4000 行截断显示提示
     const lines = gcodeResult.lines || [];
     if (lines.length > 4000) {

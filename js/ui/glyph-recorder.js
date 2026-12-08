@@ -1,3 +1,4 @@
+import { extractSingleLineFromImage } from '../fonts/skeleton.js';
 import { enableLightDismiss } from './settings-dialog.js';
 
 const PRESET_GROUPS = {
@@ -40,6 +41,10 @@ export class GlyphRecorderDialog {
     this.sigChipsEl = dialog.querySelector('#rec-sig-chips');
     this.sigStatusEl = dialog.querySelector('#rec-sig-status');
     this.sigStrokes = [];
+    this._sigBgImg = null;
+    this._sigShowBg = true;
+    this._charBgImg = null;
+    this._charShowBg = true;
 
     enableLightDismiss(dialog);
     this._bind();
@@ -151,6 +156,80 @@ export class GlyphRecorderDialog {
       this.onToast?.(`已删除「${name}」的连笔签名`, 'info');
     });
 
+    // ---- 签名图片上传自动抽单线 ----
+    const runSigImageExtract = () => {
+      if (!this._sigBgImg) return;
+      const threshEl = this.dialog.querySelector('#rec-sig-img-thresh');
+      const adaptiveEl = this.dialog.querySelector('#rec-sig-img-adaptive');
+      const invertEl = this.dialog.querySelector('#rec-sig-img-invert');
+      const noiseEl = this.dialog.querySelector('#rec-sig-img-noise');
+      const threshVal = Number(threshEl?.value || 0);
+      const valLbl = this.dialog.querySelector('#val-rec-sig-thresh');
+      if (valLbl) valLbl.textContent = threshVal > 0 ? `+${threshVal}` : String(threshVal);
+
+      const res = extractSingleLineFromImage(this._sigBgImg, {
+        thresholdBias: threshVal,
+        adaptive: adaptiveEl ? adaptiveEl.checked : true,
+        invert: Boolean(invertEl?.checked),
+        minNoiseArea: Number(noiseEl?.value || 6),
+      });
+
+      const padW = this.sigCanvas.width;
+      const padH = this.sigCanvas.height;
+      const innerH = padH * 0.72;
+      const aspect = Math.max(0.5, Number(res.aspectRatio || 2.5));
+      const targetW = Math.min(padW * 0.84, innerH * aspect);
+      const actualH = targetW / aspect;
+      const normH = Number(res.normHeight || 1);
+      const cropDrawH = actualH * normH;
+      const ox = (padW - targetW) / 2;
+      const oy = (padH - cropDrawH) / 2;
+
+      this._sigBgMeta = { ox, oy, drawW: targetW, drawH: cropDrawH, cropFrac: res.cropFrac };
+      this.sigStrokes = res.strokes.map((s) =>
+        s.map((p) => ({ x: ox + p.x * actualH, y: oy + p.y * actualH }))
+      );
+      this._renderSigPad();
+      this.sigStatusEl.textContent =
+        res.strokes.length > 0
+          ? `已从图片自动提取 ${res.strokes.length} 条单线笔画，可调节阈值或撤销杂笔后点击保存`
+          : '未识别到明显笔画，可尝试关闭“自适应”或反色、调节阈值';
+    };
+
+    const sigImgInput = this.dialog.querySelector('#rec-sig-img-input');
+    sigImgInput?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        this._sigBgImg = img;
+        this._sigShowBg = true;
+        this.dialog.querySelector('#rec-sig-img-controls')?.classList.remove('hidden');
+        const clearBgBtn = this.dialog.querySelector('#rec-sig-img-clear-bg');
+        if (clearBgBtn) clearBgBtn.textContent = '隐藏底图';
+        runSigImageExtract();
+        this.onToast?.('已加载图片并自动提取单线笔画', 'success');
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        this.onToast?.('图片加载失败，请选择 PNG / JPG / WebP 图片', 'error');
+      };
+      img.src = url;
+    });
+
+    this.dialog.querySelector('#rec-sig-img-thresh')?.addEventListener('input', runSigImageExtract);
+    this.dialog.querySelector('#rec-sig-img-adaptive')?.addEventListener('change', runSigImageExtract);
+    this.dialog.querySelector('#rec-sig-img-invert')?.addEventListener('change', runSigImageExtract);
+    this.dialog.querySelector('#rec-sig-img-noise')?.addEventListener('input', runSigImageExtract);
+    this.dialog.querySelector('#rec-sig-img-clear-bg')?.addEventListener('click', (e) => {
+      this._sigShowBg = !this._sigShowBg;
+      e.target.textContent = this._sigShowBg ? '隐藏底图' : '显示底图';
+      this._renderSigPad();
+    });
+
     // ---- 单字模式事件 ----
     this._bindPadPointer(
       this.canvas,
@@ -212,6 +291,54 @@ export class GlyphRecorderDialog {
       this.callbacks.onCharChange?.();
       this.onToast?.(`已清除手写字符「${ch}」`, 'info');
     });
+
+    // ---- 单字图片上传自动抽单线 ----
+    const runCharImageExtract = () => {
+      if (!this._charBgImg) return;
+      const threshVal = Number(this.dialog.querySelector('#rec-char-img-thresh')?.value || 0);
+      const adaptive = this.dialog.querySelector('#rec-char-img-adaptive')?.checked ?? true;
+      const res = extractSingleLineFromImage(this._charBgImg, {
+        maxWidth: 180,
+        maxHeight: 180,
+        thresholdBias: threshVal,
+        adaptive,
+        minNoiseArea: 4,
+      });
+      const padSize = this.canvas.width;
+      const boxSize = padSize * 0.78;
+      const pad = (padSize - boxSize) / 2;
+      const aspect = Math.max(0.2, Number(res.aspectRatio || 1));
+      const scaleH = Math.min(boxSize, boxSize / aspect);
+      const ox = pad + (boxSize - scaleH * aspect) / 2;
+      const oy = pad + (boxSize - scaleH) / 2;
+
+      this.strokes = res.strokes.map((s) =>
+        s.map((p) => ({ x: ox + p.x * scaleH, y: oy + p.y * scaleH }))
+      );
+      this._renderPad();
+      this.statusEl.textContent =
+        res.strokes.length > 0
+          ? `已自动提取 ${res.strokes.length} 条单线笔画，可调节阈值或微修后保存「${this.currentChar}」`
+          : '未识别到明显笔画，请调高阈值或切换自适应模式';
+    };
+
+    this.dialog.querySelector('#rec-char-img-input')?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        this._charBgImg = img;
+        this._charShowBg = true;
+        this.dialog.querySelector('#rec-char-img-controls')?.classList.remove('hidden');
+        runCharImageExtract();
+      };
+      img.src = url;
+    });
+    this.dialog.querySelector('#rec-char-img-thresh')?.addEventListener('input', runCharImageExtract);
+    this.dialog.querySelector('#rec-char-img-adaptive')?.addEventListener('change', runCharImageExtract);
 
     this.dialog.querySelector('#rec-export-btn').addEventListener('click', () => {
       const txt = this.fontEngine.exportPersonalGlyphsJson();
@@ -374,6 +501,35 @@ export class GlyphRecorderDialog {
     ctx.stroke();
     ctx.restore();
 
+    if (this._sigBgImg && this._sigShowBg) {
+      const iw = this._sigBgImg.naturalWidth || w;
+      const ih = this._sigBgImg.naturalHeight || h;
+      ctx.save();
+      ctx.globalAlpha = 0.25;
+      if (this._sigBgMeta?.cropFrac) {
+        const { ox, oy, drawW, drawH, cropFrac } = this._sigBgMeta;
+        ctx.drawImage(
+          this._sigBgImg,
+          cropFrac.fx * iw,
+          cropFrac.fy * ih,
+          cropFrac.fw * iw,
+          cropFrac.fh * ih,
+          ox,
+          oy,
+          drawW,
+          drawH
+        );
+      } else {
+        const boxW = w - 36;
+        const boxH = h - 32;
+        const ratio = Math.min(boxW / iw, boxH / ih);
+        const dw = iw * ratio;
+        const dh = ih * ratio;
+        ctx.drawImage(this._sigBgImg, (w - dw) / 2, (h - dh) / 2, dw, dh);
+      }
+      ctx.restore();
+    }
+
     if (this.sigStrokes.length === 0) {
       ctx.save();
       ctx.fillStyle = isDark ? 'rgba(148,163,184,0.28)' : 'rgba(100,116,139,0.28)';
@@ -500,6 +656,13 @@ export class GlyphRecorderDialog {
     ctx.lineTo(margin, h - margin);
     ctx.stroke();
     ctx.restore();
+
+    if (this._charBgImg && this._charShowBg) {
+      ctx.save();
+      ctx.globalAlpha = 0.22;
+      ctx.drawImage(this._charBgImg, margin, margin, inner, inner);
+      ctx.restore();
+    }
 
     if (this.strokes.length === 0 && this.currentChar) {
       ctx.save();

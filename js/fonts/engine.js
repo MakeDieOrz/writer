@@ -208,7 +208,24 @@ export class FontEngine {
         sampleByFont.set(fontId, sampleByFont.get(fontId) + txt);
       }
 
+      const font = this.fontLibrary?.getFontById(fontId);
       if (fontId === 'medians:hanzi' && cfg.fontMode !== 'custom_json') {
+        for (const c of Array.from(txt)) {
+          if (
+            isCjkChar(c) &&
+            !(cfg.usePersonalGlyphs !== false && this.personalGlyphs.has(c))
+          ) {
+            medianChars.push(c);
+          }
+        }
+      } else if (
+        font &&
+        (font.kind === 'web_css' ||
+          font.kind === 'sys' ||
+          font.kind === 'local_binary' ||
+          font.kind === 'github_remote')
+      ) {
+        // 同时为 TTF 字体预加载标准笔顺中线作为骨架贴合与笔顺引导参考
         for (const c of Array.from(txt)) {
           if (
             isCjkChar(c) &&
@@ -283,7 +300,11 @@ export class FontEngine {
         font.kind === 'local_binary' ||
         font.kind === 'github_remote'
       ) {
-        return extractSkeletonGlyph(char, font.cssFamily);
+        const refMedians = isCjkChar(char) ? getCachedHanziGlyphSync(char) : null;
+        return extractSkeletonGlyph(char, font.cssFamily, {
+          mode: config.ttfStrokeMode || 'median_fit',
+          referenceMedians: refMedians,
+        });
       }
     }
 
@@ -296,6 +317,9 @@ export class FontEngine {
       if (median) return median;
     }
     const fallbackFamily = config.systemFontFamily || '"KaiTi", "STKaiti", "Kaiti SC", serif';
-    return extractSkeletonGlyph(char, fallbackFamily);
+    return extractSkeletonGlyph(char, fallbackFamily, {
+      mode: config.ttfStrokeMode || 'median_fit',
+      referenceMedians: isCjkChar(char) ? getCachedHanziGlyphSync(char) : null,
+    });
   }
 }

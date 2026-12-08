@@ -168,6 +168,29 @@ export function createComponentTemplate(presetKind, xMm = 30, yMm = 30, extra = 
     };
   }
 
+  if (presetKind === 'multisign') {
+    return {
+      ...base,
+      kind: 'multisign',
+      name: extra.name || '多签名框',
+      text: '',
+      signerKeys: Array.isArray(extra.signerKeys)
+        ? Array.from(new Set(extra.signerKeys.map((k) => String(k || '').trim()).filter(Boolean)))
+        : ['张三', '李四', '王五', '赵六'],
+      xMm: Math.round(xMm * 10) / 10,
+      yMm: Math.round(yMm * 10) / 10,
+      widthMm: 162,
+      heightMm: 64,
+      fontSizeMm: 10.5,
+      charSpacingMm: 0.8,
+      lineHeightMm: 20,
+      itemGapMm: 12,
+      scatterStrength: 0.75,
+      align: 'left',
+      wrap: true,
+    };
+  }
+
   if (presetKind === 'rmb') {
     return {
       ...base,

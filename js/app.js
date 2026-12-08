@@ -10,6 +10,7 @@ import {
 } from './grbl/gcode.js';
 import { FontEngine } from './fonts/engine.js';
 import { FontLibrary } from './fonts/font-library.js';
+import { clearSkeletonCache } from './fonts/skeleton.js';
 import { parseSvgToStrokes } from './fonts/custom-font.js';
 import {
   createA4MultiSignDemoBoxes,
@@ -20,12 +21,13 @@ import {
   numberToChineseRmb,
   resolvePaperDimensions,
 } from './layout/templates.js';
-import { resolveBoxFontBinding, typesetDocument } from './layout/typesetter.js';
+import { parseBatchTableText, resolveBoxFontBinding, typesetDocument } from './layout/typesetter.js';
 import { CanvasPreview } from './ui/canvas-preview.js';
 import {
   DEFAULT_SIGNER_BINDINGS,
   DEVICE_PRESETS,
   SAMPLE_TEXT,
+  SPEED_PROFILES,
   applyDirectionPreset,
   clearBackgroundImage,
   detectDirectionPreset,
@@ -68,6 +70,8 @@ let inlineEditingBoxId = null;
 let pendingSvgDropCoords = null;
 let bgDataUrl = null;
 let bgImageEl = null;
+let msSearchFilter = '';
+let batchWriteActive = false;
 
 // Undo history stack (stores JSON snapshots before mutations)
 const undoStack = [];
@@ -218,7 +222,11 @@ const espDialog = new Esp32DialogController(
   () => ({ text: currentGcodeResult.text, pageIndex: activePageIndex }),
   showToast
 );
-const gcodeDialog = new GcodeDialogController($('gcode-dialog'), showToast);
+const gcodeDialog = new GcodeDialogController(
+  $('gcode-dialog'),
+  showToast,
+  () => pages.map((p) => generatePageGcode(p, state.device))
+);
 const recorderDialog = new GlyphRecorderDialog(
   $('recorder-dialog'),
   fontEngine,
@@ -558,7 +566,7 @@ async function importSvgFileAsElement(file, dropXMm = null, dropYMm = null) {
 // ---- 双击就地 WYSIWYG 编辑 & 悬浮条位置同步 ----
 function openInlineEditor(boxId) {
   const box = (state.elements || []).find((b) => b.id === boxId);
-  if (!box || box.locked || box.kind === 'svg') return;
+  if (!box || box.locked || box.kind === 'svg' || box.kind === 'multisign') return;
 
   inlineEditingBoxId = boxId;
   const editor = $('canvas-inline-editor');
@@ -617,17 +625,26 @@ function updateFloatBarPosition() {
   }
 
   bar.classList.remove('hidden');
-  $('float-badge').textContent = box.kind === 'signature' ? '✍️' : box.kind === 'svg' ? '🖼️' : '📝';
-  $('float-font-select').classList.toggle('hidden', box.kind === 'svg');
+  $('float-badge').textContent =
+    box.kind === 'signature'
+      ? '✍️'
+      : box.kind === 'multisign'
+        ? '👥'
+        : box.kind === 'svg'
+          ? '🖼️'
+          : '📝';
+  $('float-font-select').classList.toggle('hidden', box.kind === 'svg' || box.kind === 'multisign');
   $('float-size-dec').classList.toggle('hidden', box.kind === 'svg');
   $('float-size-val').classList.toggle('hidden', box.kind === 'svg');
   $('float-size-inc').classList.toggle('hidden', box.kind === 'svg');
 
   if (box.kind !== 'svg') {
-    const val = box.fontId || 'auto';
-    $('float-font-select').value = Array.from($('float-font-select').options).some((o) => o.value === val)
-      ? val
-      : 'auto';
+    if (box.kind !== 'multisign') {
+      const val = box.fontId || 'auto';
+      $('float-font-select').value = Array.from($('float-font-select').options).some((o) => o.value === val)
+        ? val
+        : 'auto';
+    }
     $('float-size-val').textContent = String(Number(box.fontSizeMm ?? 6).toFixed(1));
   }
   $('float-lock-btn').textContent = box.locked ? '🔓' : '🔒';
@@ -662,6 +679,9 @@ function syncRightInspector() {
   if (box.kind === 'signature') {
     kindBadge.classList.add('is-signature');
     kindBadge.textContent = '✍️ 签名组件';
+  } else if (box.kind === 'multisign') {
+    kindBadge.classList.add('is-multisig');
+    kindBadge.textContent = '👥 多签名框（只选不可改项）';
   } else if (box.kind === 'svg') {
     kindBadge.classList.add('is-svg');
     kindBadge.textContent = '🖼️ 矢量 SVG';
@@ -671,25 +691,47 @@ function syncRightInspector() {
     kindBadge.textContent = '📝 文本框';
   }
 
+  const isMultiSig = box.kind === 'multisign';
+  const isSvg = box.kind === 'svg';
+
   $('box-name').value = box.name || '';
   $('prop-sig-section').classList.toggle('hidden', box.kind !== 'signature');
+  $('prop-multisign-section').classList.toggle('hidden', !isMultiSig);
   $('prop-rmb-section').classList.toggle('hidden', box.subkind !== 'rmb');
-  $('prop-text-wrap').classList.toggle('hidden', box.kind === 'svg');
-  $('prop-font-section').classList.toggle('hidden', box.kind === 'svg');
+  $('prop-text-wrap').classList.toggle('hidden', isSvg || isMultiSig);
+  $('prop-font-section').classList.toggle('hidden', isSvg);
+
+  // 多签名框屏蔽逐项字体/倾角/方格设置，仅保留容器整体字号、行距、对齐、偏移、分页
+  $('box-font-wrap').classList.toggle('hidden', isMultiSig);
+  $('box-resolved-font-hint').classList.toggle('hidden', isMultiSig);
+  $('box-skew-wrap').classList.toggle('hidden', isMultiSig);
+  $('box-tps-wrap').classList.toggle('hidden', isMultiSig);
+  $('box-layout-style-wrap').classList.toggle('hidden', isMultiSig);
+  $('box-wrap-lbl').classList.toggle('hidden', isMultiSig);
+  $('box-indent-lbl').classList.toggle('hidden', isMultiSig);
 
   if (box.kind === 'signature') {
     renderQuickSignerChips(box);
+  }
+  if (isMultiSig) {
+    renderMultiSignChecklist(box);
+    $('ms-item-gap').value = String(box.itemGapMm ?? 12);
+    const sc = Number(box.scatterStrength ?? 0.75);
+    $('ms-scatter').value = String(sc);
+    $('val-ms-scatter').textContent = `${Math.round(sc * 100)}%`;
   }
   if (box.subkind === 'rmb' && box.rmbAmount !== undefined) {
     $('rmb-input').value = String(box.rmbAmount);
   }
 
-  if (box.kind !== 'svg') {
+  if (!isSvg) {
     $('box-text').value = box.text || '';
-    const boxFontSel = $('box-font-id');
-    const fVal = box.fontId || 'auto';
-    boxFontSel.value = Array.from(boxFontSel.options).some((o) => o.value === fVal) ? fVal : 'auto';
-    updateBoxResolvedHint(box);
+    if (!isMultiSig) {
+      const boxFontSel = $('box-font-id');
+      const fVal = box.fontId || 'auto';
+      boxFontSel.value = Array.from(boxFontSel.options).some((o) => o.value === fVal) ? fVal : 'auto';
+      updateBoxResolvedHint(box);
+    }
 
     $('box-fontsize').value = String(box.fontSizeMm ?? 6);
     $('box-spacing').value = String(box.charSpacingMm ?? 0.5);
@@ -701,7 +743,7 @@ function syncRightInspector() {
     $('box-offset-x').value = String(box.offsetXMm ?? 0);
     $('box-offset-y').value = String(box.offsetYMm ?? 0);
     $('box-layout-style').value = box.layoutStyle || 'flow';
-    $('box-grid-opts').classList.toggle('hidden', (box.layoutStyle || 'flow') !== 'grid');
+    $('box-grid-opts').classList.toggle('hidden', isMultiSig || (box.layoutStyle || 'flow') !== 'grid');
     $('box-comp-cell').value = String(box.compCellMm ?? 8);
     $('box-wrap').checked = box.wrap !== false;
     $('box-indent').checked = Boolean(box.firstLineIndent);
@@ -768,6 +810,75 @@ function renderQuickSignerChips(box) {
   }
 }
 
+function getAvailableSignerPoolKeys() {
+  return Array.from(
+    new Set([
+      ...(state.signerBindings || []).map((b) => String(b.key || '').trim()).filter(Boolean),
+      ...fontEngine.listSignatures(),
+    ])
+  );
+}
+
+function renderMultiSignChecklist(box) {
+  const wrap = $('ms-signer-checklist');
+  if (!wrap || !box) return;
+  wrap.innerHTML = '';
+
+  const allKeys = Array.from(
+    new Set([...getAvailableSignerPoolKeys(), ...(box.signerKeys || []).map((k) => String(k).trim()).filter(Boolean)])
+  );
+  const selectedSet = new Set((box.signerKeys || []).map((k) => String(k).trim()).filter(Boolean));
+  const q = msSearchFilter.trim().toLowerCase();
+  const visibleKeys = q ? allKeys.filter((k) => k.toLowerCase().includes(q)) : allKeys;
+
+  if (visibleKeys.length === 0) {
+    wrap.innerHTML = '<div class="muted-cell">暂无可选签字人，请先点击右上角“管理 KV”添加</div>';
+    return;
+  }
+
+  for (const key of visibleKeys) {
+    const checked = selectedSet.has(key);
+    const label = document.createElement('label');
+    label.className = `ms-check-item${checked ? ' is-checked' : ''}`;
+
+    const left = document.createElement('span');
+    left.className = 'ms-check-left';
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = checked;
+    cb.addEventListener('change', () => {
+      const cur = new Set(
+        (box.signerKeys || []).map((k) => String(k || '').trim()).filter(Boolean)
+      );
+      if (cb.checked) cur.add(key);
+      else cur.delete(key);
+      box.signerKeys = Array.from(cur);
+      label.classList.toggle('is-checked', cb.checked);
+      commitSnapshot();
+      rebuildDocument();
+      renderPageOutline();
+    });
+
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = key;
+    left.append(cb, nameSpan);
+
+    const resolved = resolveBoxFontBinding(
+      { kind: 'signature', text: key, fontId: 'auto' },
+      state.layout,
+      state.signerBindings,
+      fontEngine
+    );
+    const meta = document.createElement('span');
+    meta.className = 'ms-check-meta';
+    meta.textContent = resolved.label;
+
+    label.append(left, meta);
+    wrap.appendChild(label);
+  }
+}
+
 function renderPageOutline() {
   const listEl = $('prop-outline-list');
   if (!listEl) return;
@@ -782,7 +893,16 @@ function renderPageOutline() {
     row.className = 'outline-item';
 
     const ico = document.createElement('span');
-    ico.textContent = el.kind === 'signature' ? '✍️' : el.kind === 'svg' ? '🖼️' : el.subkind === 'rmb' ? '💰' : '📝';
+    ico.textContent =
+      el.kind === 'signature'
+        ? '✍️'
+        : el.kind === 'multisign'
+          ? '👥'
+          : el.kind === 'svg'
+            ? '🖼️'
+            : el.subkind === 'rmb'
+              ? '💰'
+              : '📝';
 
     const title = document.createElement('span');
     title.className = 'outline-title';
@@ -849,12 +969,13 @@ function syncControlsFromState() {
   $('bg-offset-x').value = String(bg.offsetXMm ?? 0);
   $('bg-offset-y').value = String(bg.offsetYMm ?? 0);
 
+  $('ttf-stroke-mode').value = l.ttfStrokeMode || 'median_fit';
   $('stroke-smooth').checked = l.strokeSmooth !== false;
-  $('tps-strength').value = String(l.tpsStrength ?? 0.35);
+  $('tps-strength').value = String(l.tpsStrength ?? 0.18);
   $('size-jitter').value = String(l.sizeJitter);
   $('angle-jitter').value = String(l.angleJitterDeg);
   $('baseline-jitter').value = String(l.baselineJitterMm);
-  $('stroke-noise').value = String(l.strokeNoiseMm);
+  $('stroke-noise').value = String(l.strokeNoiseMm ?? 0);
   updateJitterLabels();
 
   $('device-preset').value = state.devicePresetKey || 'grbl_esp32_stepper';
@@ -869,8 +990,14 @@ function syncControlsFromState() {
   $('custom-pen-down').value = d.customPenDown || '';
   updatePenFieldVisibility();
 
+  $('speed-profile').value = d.speedProfile || 'standard';
   $('write-speed').value = String(d.writeSpeed ?? 8000);
   $('travel-speed').value = String(d.travelSpeed ?? 10000);
+  $('simplify-tol').value = String(d.simplifyToleranceMm ?? 0.1);
+  $('connect-gap').value = String(d.connectGapMm ?? 0.5);
+  $('compact-gcode').checked = d.compactGcode !== false;
+  $('optimize-box-order').checked = d.optimizeBoxOrder !== false;
+  $('pause-on-penup').checked = Boolean(d.pauseOnPenUp);
   syncAxisMappingUi();
   $('origin-corner').value = d.originCorner || 'top-left';
   $('write-done-pos').value = d.writeDonePos || 'origin';
@@ -996,12 +1123,19 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
   }
   $('external-mode-banner').classList.add('hidden');
 
+  const batchActive = Boolean(state.batchMode?.enabled && state.batchMode?.rows?.length > 0);
+  const batchBadge = $('batch-count-badge');
+  if (batchBadge) {
+    batchBadge.textContent = batchActive ? `${state.batchMode.rows.length} 份` : '单页';
+  }
+
   const renderCurrentPages = (resetPb) => {
     pages = typesetDocument({
       elements: state.elements,
       layoutConfig: state.layout,
       signerBindings: state.signerBindings,
       fontEngine,
+      batchRows: batchActive ? state.batchMode.rows : null,
     });
 
     if (activePageIndex >= pages.length) {
@@ -1009,6 +1143,7 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
     }
     renderPageTabs();
     showActivePage({ resetPlayback: resetPb });
+    $('start-batch-write-btn').disabled = pages.length <= 1 || controller.isJobRunning;
     if (!selectedBoxId) {
       renderPageOutline();
     }
@@ -1018,15 +1153,53 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
   renderCurrentPages(resetPlayback);
 
   const jobs = [];
-  for (const el of state.elements || []) {
-    if (!el || el.visible === false || el.kind === 'svg' || !el.text?.trim()) continue;
-    const binding = resolveBoxFontBinding(el, state.layout, state.signerBindings, fontEngine);
-    if (binding.type === 'font') {
-      jobs.push({
-        text: el.text,
-        config: { ...state.layout, fontId: binding.fontId },
-      });
+  const collectElementJobs = (els) => {
+    for (const el of els || []) {
+      if (!el || el.visible === false || el.kind === 'svg') continue;
+      if (el.kind === 'multisign') {
+        for (const k of el.signerKeys || []) {
+          const itemBinding = resolveBoxFontBinding(
+            { kind: 'signature', text: k, fontId: 'auto' },
+            state.layout,
+            state.signerBindings,
+            fontEngine
+          );
+          if (itemBinding.type === 'font') {
+            jobs.push({ text: k, config: { ...state.layout, fontId: itemBinding.fontId } });
+          }
+        }
+        continue;
+      }
+      if (!el.text?.trim()) continue;
+      const binding = resolveBoxFontBinding(el, state.layout, state.signerBindings, fontEngine);
+      if (binding.type === 'font') {
+        jobs.push({
+          text: el.text,
+          config: { ...state.layout, fontId: binding.fontId },
+        });
+      }
     }
+  };
+
+  if (batchActive) {
+    for (const row of state.batchMode.rows) {
+      collectElementJobs(
+        state.elements.map((el) => {
+          const k = String(el?.name || '').trim();
+          if (!k || !(k in row)) return el;
+          const v = String(row[k] ?? '');
+          if (el.kind === 'multisign') {
+            return { ...el, signerKeys: v.split(/[,，、;|；\s]+/).filter(Boolean) };
+          }
+          if (el.subkind === 'rmb' && Number.isFinite(Number(v))) {
+            return { ...el, text: numberToChineseRmb(Number(v)) || v };
+          }
+          return { ...el, text: v };
+        })
+      );
+    }
+  } else {
+    collectElementJobs(state.elements);
   }
 
   const statusEl = $('font-load-status');
@@ -1240,6 +1413,11 @@ bindLayoutInput('global-font-select', 'defaultFontId', String, () => {
 });
 bindLayoutInput('use-personal-glyphs', 'usePersonalGlyphs', Boolean);
 
+$('ttf-stroke-mode').addEventListener('change', (e) => {
+  state.layout.ttfStrokeMode = e.target.value;
+  clearSkeletonCache();
+  rebuildDocument();
+});
 bindLayoutInput('stroke-smooth', 'strokeSmooth', Boolean);
 bindLayoutInput('tps-strength', 'tpsStrength', Number, updateJitterLabels);
 bindLayoutInput('size-jitter', 'sizeJitter', Number, updateJitterLabels);
@@ -1369,6 +1547,60 @@ bindBoxInput('box-x', 'xMm', Number, () => updateFloatBarPosition());
 bindBoxInput('box-y', 'yMm', Number, () => updateFloatBarPosition());
 bindBoxInput('box-w', 'widthMm', (v) => Math.max(6, Number(v)), () => updateFloatBarPosition());
 bindBoxInput('box-h', 'heightMm', (v) => Math.max(4, Number(v)), () => updateFloatBarPosition());
+
+// ---- 多签名容器专属事件 ----
+$('ms-signer-search').addEventListener('input', (e) => {
+  msSearchFilter = e.target.value;
+  const box = findSelectedBox();
+  if (box?.kind === 'multisign') renderMultiSignChecklist(box);
+});
+$('ms-select-all-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box || box.kind !== 'multisign') return;
+  box.signerKeys = getAvailableSignerPoolKeys();
+  commitSnapshot();
+  renderMultiSignChecklist(box);
+  rebuildDocument();
+});
+$('ms-clear-all-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box || box.kind !== 'multisign') return;
+  box.signerKeys = [];
+  commitSnapshot();
+  renderMultiSignChecklist(box);
+  rebuildDocument();
+});
+$('ms-shuffle-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box || box.kind !== 'multisign' || !Array.isArray(box.signerKeys)) return;
+  const arr = [...box.signerKeys];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  box.signerKeys = arr;
+  commitSnapshot();
+  renderMultiSignChecklist(box);
+  rebuildDocument();
+});
+$('ms-open-kv-btn').addEventListener('click', () => {
+  refreshAllFontSelects();
+  kvStudioDialog.showModal();
+});
+$('ms-item-gap').addEventListener('input', (e) => {
+  const box = findSelectedBox();
+  if (!box || box.kind !== 'multisign') return;
+  box.itemGapMm = Math.max(2, Number(e.target.value || 12));
+  scheduleRebuild(100);
+});
+$('ms-scatter').addEventListener('input', (e) => {
+  const box = findSelectedBox();
+  if (!box || box.kind !== 'multisign') return;
+  const v = Math.max(0, Number(e.target.value || 0));
+  box.scatterStrength = v;
+  $('val-ms-scatter').textContent = `${Math.round(v * 100)}%`;
+  scheduleRebuild(100);
+});
 
 $('box-dup-btn').addEventListener('click', () => duplicateBox(selectedBoxId));
 $('box-delete-btn').addEventListener('click', () => deleteBox(selectedBoxId));
@@ -1744,8 +1976,39 @@ bindDeviceInput('pen-speed', 'penSpeed', Number);
 bindDeviceInput('pause-time', 'pauseTime', Number);
 bindDeviceInput('custom-pen-up', 'customPenUp', String);
 bindDeviceInput('custom-pen-down', 'customPenDown', String);
-bindDeviceInput('write-speed', 'writeSpeed', Number);
-bindDeviceInput('travel-speed', 'travelSpeed', Number);
+const markCustomSpeedProfile = () => {
+  state.device.speedProfile = 'custom';
+  $('speed-profile').value = 'custom';
+};
+
+$('speed-profile').addEventListener('change', (e) => {
+  const key = e.target.value;
+  state.device.speedProfile = key;
+  const p = SPEED_PROFILES[key];
+  if (p) {
+    Object.assign(state.device, {
+      writeSpeed: p.writeSpeed,
+      travelSpeed: p.travelSpeed,
+      simplifyToleranceMm: p.simplifyToleranceMm,
+      connectGapMm: p.connectGapMm,
+      compactGcode: p.compactGcode,
+      pauseOnPenUp: p.pauseOnPenUp,
+      optimizeBoxOrder: p.optimizeBoxOrder,
+    });
+    syncControlsFromState();
+    showToast(`已切换到：${p.label}`, 'info');
+  }
+  saveAppState(state);
+  showActivePage();
+});
+
+bindDeviceInput('write-speed', 'writeSpeed', Number, markCustomSpeedProfile);
+bindDeviceInput('travel-speed', 'travelSpeed', Number, markCustomSpeedProfile);
+bindDeviceInput('simplify-tol', 'simplifyToleranceMm', Number, markCustomSpeedProfile);
+bindDeviceInput('connect-gap', 'connectGapMm', Number, markCustomSpeedProfile);
+bindDeviceInput('compact-gcode', 'compactGcode', Boolean, markCustomSpeedProfile);
+bindDeviceInput('optimize-box-order', 'optimizeBoxOrder', Boolean, markCustomSpeedProfile);
+bindDeviceInput('pause-on-penup', 'pauseOnPenUp', Boolean, markCustomSpeedProfile);
 $('direction-preset').addEventListener('change', (e) => {
   const val = e.target.value;
   if (val === 'custom') {
@@ -1914,7 +2177,135 @@ $('theme-toggle-btn').addEventListener('click', () => {
 
 $('open-fw-btn').addEventListener('click', () => fwDialog.open());
 $('open-esp-btn').addEventListener('click', () => espDialog.open());
-$('open-gcode-btn').addEventListener('click', () => gcodeDialog.open(currentGcodeResult, activePageIndex));
+$('open-gcode-btn').addEventListener('click', () =>
+  gcodeDialog.open(currentGcodeResult, activePageIndex, pages.length)
+);
+
+// ---- 批量多页套打弹窗（场景 B） ----
+const batchDialog = $('batch-dialog');
+enableLightDismiss(batchDialog);
+$('batch-close-btn').addEventListener('click', () => batchDialog.close());
+
+const renderBatchFieldsHintAndPreview = () => {
+  const fieldNames = (state.elements || [])
+    .filter((e) => e && e.kind !== 'svg' && e.name)
+    .map((e) => e.name.trim());
+  const uniqueFields = Array.from(new Set(fieldNames));
+  $('batch-fields-hint').textContent =
+    uniqueFields.length > 0
+      ? `当前画布可映射列名：${uniqueFields.join(' , ')}`
+      : '当前画布暂无命名组件，可先拖入文本框或签名组件';
+
+  const parsed = parseBatchTableText($('batch-csv-input').value);
+  const metaEl = $('batch-preview-meta');
+  const wrap = $('batch-preview-wrap');
+  if (parsed.rows.length === 0) {
+    metaEl.textContent = '尚未解析出有效数据行';
+    wrap.innerHTML = '<div class="muted-cell">请在上方粘贴或导入包含表头的多行数据</div>';
+    return parsed;
+  }
+
+  const fieldSet = new Set(uniqueFields);
+  const matchedCount = parsed.columns.filter((c) => fieldSet.has(c)).length;
+  metaEl.textContent = `已解析 ${parsed.rows.length} 页数据 · 匹配画布字段 ${matchedCount}/${parsed.columns.length} 列`;
+
+  const tbl = document.createElement('table');
+  tbl.className = 'data-table';
+  const thead = document.createElement('thead');
+  const htr = document.createElement('tr');
+  const idxTh = document.createElement('th');
+  idxTh.textContent = '#';
+  htr.appendChild(idxTh);
+  for (const col of parsed.columns) {
+    const th = document.createElement('th');
+    th.className = fieldSet.has(col) ? 'is-matched' : 'is-unmatched';
+    th.textContent = fieldSet.has(col) ? `✓ ${col}` : col;
+    htr.appendChild(th);
+  }
+  thead.appendChild(htr);
+
+  const tbody = document.createElement('tbody');
+  for (let i = 0; i < Math.min(20, parsed.rows.length); i++) {
+    const tr = document.createElement('tr');
+    const tdIdx = document.createElement('td');
+    tdIdx.className = 'mono';
+    tdIdx.textContent = String(i + 1);
+    tr.appendChild(tdIdx);
+    for (const col of parsed.columns) {
+      const td = document.createElement('td');
+      td.textContent = parsed.rows[i][col] || '';
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  tbl.append(thead, tbody);
+  wrap.innerHTML = '';
+  wrap.appendChild(tbl);
+  return parsed;
+};
+
+$('open-batch-dialog-btn').addEventListener('click', () => {
+  if (state.batchMode?.rawText) {
+    $('batch-csv-input').value = state.batchMode.rawText;
+  }
+  renderBatchFieldsHintAndPreview();
+  batchDialog.showModal();
+});
+
+$('batch-csv-input').addEventListener('input', renderBatchFieldsHintAndPreview);
+
+$('batch-csv-file').addEventListener('change', async (e) => {
+  const f = e.target.files?.[0];
+  e.target.value = '';
+  if (!f) return;
+  $('batch-csv-input').value = await f.text();
+  renderBatchFieldsHintAndPreview();
+});
+
+$('batch-fill-sample-btn').addEventListener('click', () => {
+  const els = (state.elements || []).filter((e) => e && e.kind !== 'svg' && e.name);
+  const cols = Array.from(new Set(els.map((e) => e.name.trim())));
+  if (cols.length === 0) return showToast('请先添加组件再生成示例', 'warning');
+
+  const signerCycle = ['张三', '李四', '王五', '赵六'];
+  const sampleRows = [0, 1, 2].map((i) =>
+    cols.map((c) => {
+      const el = els.find((e) => e.name.trim() === c);
+      if (el?.kind === 'multisign') return `${signerCycle[i % 4]},${signerCycle[(i + 1) % 4]}`;
+      if (el?.kind === 'signature') return signerCycle[i % 4];
+      if (el?.subkind === 'rmb') return String((i + 1) * 1250 + 0.5);
+      if (c.includes('小写')) return ((i + 1) * 1250 + 0.5).toFixed(2);
+      if (c.includes('单位') || c.includes('公司')) return ['星辰科技有限公司', '远航贸易有限公司', '创智设计工作室'][i];
+      if (c.includes('年')) return '2026';
+      if (c.includes('月')) return '12';
+      if (c.includes('日')) return String(8 + i).padStart(2, '0');
+      return `${c}_第${i + 1}份`;
+    })
+  );
+  $('batch-csv-input').value = [cols.join(','), ...sampleRows.map((r) => r.join(','))].join('\n');
+  renderBatchFieldsHintAndPreview();
+});
+
+$('batch-disable-btn').addEventListener('click', () => {
+  state.batchMode = { enabled: false, rawText: $('batch-csv-input').value, columns: [], rows: [] };
+  batchDialog.close();
+  activePageIndex = 0;
+  rebuildDocument({ resetPlayback: true });
+  showToast('已恢复单页模板设计模式', 'info');
+});
+
+$('batch-apply-btn').addEventListener('click', () => {
+  const rawText = $('batch-csv-input').value;
+  const parsed = parseBatchTableText(rawText);
+  if (parsed.rows.length === 0) {
+    return showToast('请输入至少一行有效数据（包含首行列名）', 'warning');
+  }
+  state.batchMode = { enabled: true, rawText, columns: parsed.columns, rows: parsed.rows };
+  batchDialog.close();
+  activePageIndex = 0;
+  rebuildDocument({ resetPlayback: true });
+  showToast(`已生成 ${parsed.rows.length} 份多页套打预览（可通过上方页签逐页检查）`, 'success');
+});
 
 // ---- 设备连接与 Grbl 事件 ----
 $('connect-btn').addEventListener('click', async () => {
@@ -1987,6 +2378,7 @@ controller.addEventListener('status', (ev) => {
 controller.addEventListener('jobstate', (ev) => {
   const { running, paused, sent, total } = ev.detail;
   $('start-write-btn').disabled = running;
+  $('start-batch-write-btn').disabled = running || pages.length <= 1;
   $('pause-write-btn').disabled = !running;
   $('stop-write-btn').disabled = !running;
   $('pause-write-btn').textContent = paused ? '▶ 继续' : '⏸ 暂停';
@@ -2003,10 +2395,102 @@ controller.addEventListener('jobstate', (ev) => {
 controller.addEventListener('jobdone', () => {
   $('job-progress-bar').style.width = '100%';
   $('job-progress-text').textContent = '书写完成 100%';
-  showToast('当前页面书写任务已完成！', 'success');
+  if (!batchWriteActive) {
+    showToast('当前页面书写任务已完成！', 'success');
+  }
 });
 
-// ---- 书写控制、巡边与点动 ----
+// ---- 书写控制、批量换纸连写、巡边与点动 ----
+const paperSwapDialog = $('paper-swap-dialog');
+let swapResolveFn = null;
+
+function promptPaperSwap(finishedIdx, nextIdx, totalCount) {
+  return new Promise((resolve) => {
+    swapResolveFn = resolve;
+    const nextPage = pages[nextIdx];
+    $('swap-dialog-title').textContent = `第 ${finishedIdx + 1} / ${totalCount} 页已完成，请更换第 ${nextIdx + 1} 页纸张`;
+    $('swap-dialog-meta').textContent = `下一页预览：${nextPage?.charCount || 0} 字 · ${nextPage?.strokes?.length || 0} 笔`;
+    paperSwapDialog.showModal();
+  });
+}
+
+const finishSwapChoice = (choice) => {
+  if (paperSwapDialog.open) paperSwapDialog.close();
+  const fn = swapResolveFn;
+  swapResolveFn = null;
+  fn?.(choice);
+};
+
+$('swap-next-btn').addEventListener('click', () => finishSwapChoice('next'));
+$('swap-retry-btn').addEventListener('click', () => finishSwapChoice('retry'));
+$('swap-skip-btn').addEventListener('click', () => finishSwapChoice('skip'));
+$('swap-abort-btn').addEventListener('click', () => finishSwapChoice('abort'));
+$('swap-patrol-btn').addEventListener('click', async () => {
+  if (!controller.isConnected || controller.isJobRunning) return;
+  const nextIdx = Math.min(pages.length - 1, activePageIndex + 1);
+  const targetPage = pages[nextIdx];
+  if (!targetPage) return;
+  const lines = generatePatrolGcode(targetPage.bounds, targetPage.widthMm, targetPage.heightMm, state.device);
+  try {
+    await controller.runJob(lines);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+});
+
+$('start-batch-write-btn').addEventListener('click', async () => {
+  if (!controller.isConnected) {
+    showToast('请先连接控制板（或切换到“内置模拟器”试跑）', 'warning');
+    return;
+  }
+  if (pages.length <= 1) {
+    showToast('当前仅有 1 页，请直接点“开始书写当前页”', 'info');
+    return;
+  }
+  batchWriteActive = true;
+  let idx = activePageIndex;
+  let completed = 0;
+  try {
+    while (idx < pages.length) {
+      activePageIndex = idx;
+      renderPageTabs();
+      showActivePage({ resetPlayback: true });
+
+      const gcode = generatePageGcode(pages[idx], state.device);
+      if ((gcode.lines || []).length > 0) {
+        await controller.runJob(gcode.lines);
+        completed++;
+      }
+
+      if (idx + 1 >= pages.length) {
+        showToast(`批量全部 ${pages.length} 页书写完成！`, 'success');
+        break;
+      }
+
+      const choice = await promptPaperSwap(idx, idx + 1, pages.length);
+      if (choice === 'abort') {
+        showToast(`已终止批量书写（已完成 ${completed} 页）`, 'warning');
+        break;
+      }
+      if (choice === 'retry') {
+        continue;
+      }
+      if (choice === 'skip') {
+        idx += 2;
+        continue;
+      }
+      idx++;
+    }
+  } catch (err) {
+    if (!String(err.message).includes('停止')) {
+      showToast(`批量书写中断：${err.message}`, 'error');
+    }
+  } finally {
+    batchWriteActive = false;
+    $('start-batch-write-btn').disabled = pages.length <= 1 || controller.isJobRunning;
+  }
+});
+
 $('start-write-btn').addEventListener('click', async () => {
   if (!controller.isConnected) {
     showToast('请先连接控制板（或切换到“内置模拟器”试跑）', 'warning');
