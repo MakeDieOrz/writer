@@ -806,6 +806,136 @@ dialog.modal::backdrop {
   gap: 6px;
 }
 
+/* 收据自由文本框列表与属性面板 */
+.wrap-row {
+  flex-wrap: wrap;
+}
+
+.textbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 215px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+.tb-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  cursor: pointer;
+}
+
+.tb-row.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.tb-label {
+  width: 64px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-inline-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.rmb-helper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.box-inspector {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+/* 个人手写字库录制弹窗 */
+.rec-layout {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.rec-pad {
+  display: block;
+  width: 280px;
+  height: 280px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.rec-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.rec-chip {
+  position: relative;
+  height: 32px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rec-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.rec-chip.recorded::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+@media (max-width: 640px) {
+  .rec-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Toast 提示 */
 .toast-container {
   position: fixed;

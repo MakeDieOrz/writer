@@ -1,6 +1,10 @@
 import { DIRECTION_PRESETS } from '../grbl/gcode.js';
+import { createReceiptDemoBoxes } from '../layout/templates.js';
 
 const STORAGE_KEY = 'grbl_esp32_web_writer_v1';
+const ASSET_DB_NAME = 'GrblWriterAssetStore';
+const ASSET_STORE_NAME = 'assets';
+const BG_ASSET_KEY = 'page_bg';
 
 export const DEVICE_PRESETS = {
   grbl_esp32_stepper: {
@@ -38,7 +42,6 @@ export const DEVICE_PRESETS = {
   },
   grbl_esp32_servo: {
     presetName: '通用 Grbl_ESP32（舵机 / 电磁铁 M3）',
-    transportName: 'serial',
     baudRate: 115200,
     sendMode: 'buffered',
     wifiHost: '192.168.1.100',
@@ -126,8 +129,12 @@ export const DEFAULT_LAYOUT_CONFIG = {
   compRowSpacingMm: 2.9,
   compColSpacingMm: 0,
   fontMode: 'hanzi_medians',
+  webHandwritingFont: '"Ma Shan Zheng", "KaiTi", "STKaiti", serif',
   systemFontFamily: '"KaiTi", "STKaiti", "Kaiti SC", serif',
+  usePersonalGlyphs: true,
   asciiUseHershey: true,
+  strokeSmooth: true,
+  tpsStrength: 0.35,
   sizeJitter: 0.04,
   angleJitterDeg: 1.8,
   baselineJitterMm: 0.25,
@@ -137,6 +144,15 @@ export const DEFAULT_LAYOUT_CONFIG = {
   svgOffsetXMm: 20,
   svgOffsetYMm: 25,
   svgScale: 1.0,
+};
+
+export const DEFAULT_BG_CONFIG = {
+  visible: true,
+  opacity: 0.55,
+  fitMode: 'stretch', // 'stretch' | 'contain'
+  offsetXMm: 0,
+  offsetYMm: 0,
+  scale: 1.0,
 };
 
 export const SAMPLE_TEXT = `山高水长，笔墨随心。
@@ -152,6 +168,11 @@ export function loadAppState() {
       return {
         theme: parsed.theme || 'light',
         text: typeof parsed.text === 'string' ? parsed.text : SAMPLE_TEXT,
+        textBoxes:
+          Array.isArray(parsed.textBoxes) && parsed.textBoxes.length > 0
+            ? parsed.textBoxes
+            : createReceiptDemoBoxes(),
+        background: { ...DEFAULT_BG_CONFIG, ...(parsed.background || {}) },
         devicePresetKey: parsed.devicePresetKey || 'grbl_esp32_stepper',
         device: { ...DEVICE_PRESETS.grbl_esp32_stepper, ...(parsed.device || {}) },
         layout: { ...DEFAULT_LAYOUT_CONFIG, ...(parsed.layout || {}) },
@@ -164,6 +185,8 @@ export function loadAppState() {
   return {
     theme: 'light',
     text: SAMPLE_TEXT,
+    textBoxes: createReceiptDemoBoxes(),
+    background: { ...DEFAULT_BG_CONFIG },
     devicePresetKey: 'grbl_esp32_stepper',
     device: { ...DEVICE_PRESETS.grbl_esp32_stepper },
     layout: { ...DEFAULT_LAYOUT_CONFIG },
@@ -178,6 +201,8 @@ export function saveAppState(state) {
       JSON.stringify({
         theme: state.theme,
         text: state.text,
+        textBoxes: state.textBoxes,
+        background: state.background,
         devicePresetKey: state.devicePresetKey,
         device: state.device,
         layout: state.layout,
@@ -197,4 +222,98 @@ export function applyDirectionPreset(deviceConfig, presetKey) {
   deviceConfig.pageXSign = p.pageXSign;
   deviceConfig.pageYAxis = p.pageYAxis;
   deviceConfig.pageYSign = p.pageYSign;
+}
+
+// ---- IndexedDB 页面背景图持久化 ----
+
+let assetDbPromise = null;
+
+function openAssetDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (assetDbPromise) return assetDbPromise;
+  assetDbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(ASSET_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(ASSET_STORE_NAME)) {
+          db.createObjectStore(ASSET_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return assetDbPromise;
+}
+
+export async function saveBackgroundImage(dataUrl) {
+  const db = await openAssetDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(ASSET_STORE_NAME, 'readwrite');
+      tx.objectStore(ASSET_STORE_NAME).put(dataUrl, BG_ASSET_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function loadBackgroundImage() {
+  const db = await openAssetDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(ASSET_STORE_NAME, 'readonly');
+      const req = tx.objectStore(ASSET_STORE_NAME).get(BG_ASSET_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function clearBackgroundImage() {
+  const db = await openAssetDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(ASSET_STORE_NAME, 'readwrite');
+      tx.objectStore(ASSET_STORE_NAME).delete(BG_ASSET_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+// ---- 收据模板 JSON 导出 / 导入 ----
+
+export function exportReceiptTemplateJson(state, bgDataUrl) {
+  const payload = {
+    format: 'grbl-writer-receipt-template-v1',
+    paperPreset: state.layout.paperPreset,
+    customWidthMm: state.layout.customWidthMm,
+    customHeightMm: state.layout.customHeightMm,
+    landscape: state.layout.landscape,
+    background: state.background,
+    backgroundImageDataUrl: bgDataUrl || null,
+    textBoxes: state.textBoxes || [],
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function parseReceiptTemplateJson(jsonText) {
+  const data = JSON.parse(jsonText);
+  if (!data || !Array.isArray(data.textBoxes)) {
+    throw new Error('无效的收据模板 JSON：缺少 textBoxes 字段');
+  }
+  return data;
 }

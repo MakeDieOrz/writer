@@ -250,3 +250,69 @@ export function extractSkeletonGlyph(char, fontFamily = '"KaiTi", "STKaiti", "Ka
   SKELETON_CACHE.set(cacheKey, res);
   return res;
 }
+
+/**
+ * SIL OFL 开源中文手写 / 书法 Web 字体与本地系统字体列表。
+ */
+export const WEB_HANDWRITING_FONTS = [
+  {
+    id: 'mashanzheng',
+    label: '马善政毛笔楷书（开源手写）',
+    family: '"Ma Shan Zheng", "KaiTi", "STKaiti", serif',
+  },
+  {
+    id: 'longcang',
+    label: '龙藏行书（开源硬笔行书）',
+    family: '"Long Cang", "STKaiti", "KaiTi", cursive',
+  },
+  {
+    id: 'liujianmaocao',
+    label: '刘建毛草（开源行草）',
+    family: '"Liu Jian Mao Cao", "STXingkai", cursive',
+  },
+  {
+    id: 'zcoolxiaowei',
+    label: '站酷小薇体（开源细楷）',
+    family: '"ZCOOL XiaoWei", "Songti SC", serif',
+  },
+  {
+    id: 'sys_kaiti',
+    label: '系统楷体（100% 离线）',
+    family: '"KaiTi", "STKaiti", "Kaiti SC", serif',
+  },
+  {
+    id: 'sys_xingkai',
+    label: '系统行楷（100% 离线）',
+    family: '"STXingkai", "Xingkai SC", "KaiTi", cursive',
+  },
+];
+
+/**
+ * 在离线 Canvas 光栅化前等待 Web Font 字体族加载完成（最多等 2.5 秒）。
+ */
+export async function ensureFontLoaded(fontFamily, sampleText = '永') {
+  if (typeof document === 'undefined' || !document.fonts?.load) return;
+  try {
+    const sample = (sampleText || '永').slice(0, 16);
+    await Promise.race([
+      document.fonts.load(`400 48px ${fontFamily}`, sample),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
+  } catch {
+    // 字体加载失败则静默回退到系统字体
+  }
+}
+
+export function clearSkeletonCache(fontFamily) {
+  if (!fontFamily) {
+    SKELETON_CACHE.clear();
+    return;
+  }
+  const prefix = `${fontFamily}::`;
+  for (const key of SKELETON_CACHE.keys()) {
+    if (key.startsWith(prefix)) {
+      SKELETON_CACHE.delete(key);
+    }
+  }
+}
+

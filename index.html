@@ -3,7 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Grbl_ESP32 Web Writer — 写字机 & 矢量绘图控制工作台</title>
+  <title>Grbl_ESP32 Web Writer — 收据套打 · 写字排版 · 矢量控制工作台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Liu+Jian+Mao+Cao&family=Long+Cang&family=Ma+Shan+Zheng&family=ZCOOL+XiaoWei&display=swap"
+    rel="stylesheet"
+  />
   <link rel="stylesheet" href="./css/style.css" />
 </head>
 <body>
@@ -14,7 +20,7 @@
         <span class="brand-badge">G</span>
         <div>
           <h1 class="brand-title">Grbl_ESP32 Web Writer</h1>
-          <p class="brand-sub">纯 Web 写字排版 · 矢量预览 · Grbl_ESP32 控制端</p>
+          <p class="brand-sub">收据自由套打 · 仿手写 TPS 形变 · Grbl_ESP32 控制端</p>
         </div>
       </div>
 
@@ -61,78 +67,32 @@
 
   <!-- 三栏工作台 -->
   <main class="workbench">
-    <!-- 左栏：文本输入、字体、纸张模板、机器与抬笔参数 -->
+    <!-- 左栏：内容/收据文本框、底图模板、字体、纸张、机器与抬笔 -->
     <aside class="panel panel-left">
       <div class="panel-tabs">
-        <button type="button" class="tab-btn active" data-left-tab="typeset">排版与纸张</button>
+        <button type="button" class="tab-btn active" data-left-tab="typeset">排版与套打</button>
         <button type="button" class="tab-btn" data-left-tab="machine">机器与抬笔</button>
       </div>
 
-      <!-- Tab 1: 排版与纸张 -->
+      <!-- Tab 1: 排版与套打 -->
       <div class="panel-body" data-left-panel="typeset">
         <section class="card">
           <div class="card-head">
-            <span class="card-title">书写内容</span>
+            <span class="card-title">模板与纸张</span>
             <div class="card-actions">
-              <label class="btn btn-xs btn-ghost file-btn" title="导入 SVG 矢量图进行绘制">
-                导入 SVG
-                <input id="import-svg-input" type="file" accept=".svg,image/svg+xml" hidden />
-              </label>
-              <label class="btn btn-xs btn-ghost file-btn" title="导入外部 .gcode / .nc 文件到画布预览并发送">
-                导入 G-code
-                <input id="import-gcode-input" type="file" accept=".gcode,.gco,.g,.nc,.ngc,.tap,.txt" hidden />
+              <button id="quick-receipt-btn" type="button" class="btn btn-xs btn-primary" title="一键切换 190×93mm 三联收据套打模式">🧾 收据模式</button>
+              <label class="checkbox-inline">
+                <input id="show-guides" type="checkbox" checked />
+                <span>参考框</span>
               </label>
             </div>
-          </div>
-
-          <textarea id="text-input" class="text-editor" rows="6" placeholder="输入需要书写的中文、英文或标点..."></textarea>
-          <div id="font-load-status" class="helper-text">汉字笔画按需自动加载并缓存到浏览器</div>
-          <div id="external-mode-banner" class="banner hidden">
-            <span id="external-mode-label">当前为外部导入预览模式</span>
-            <button id="exit-external-btn" type="button" class="btn btn-xs btn-ghost">返回文本排版</button>
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title">矢量单线字体</span>
-          </div>
-          <div class="form-grid">
-            <label class="field">
-              <span>字体方案</span>
-              <select id="font-mode">
-                <option value="hanzi_medians">在线汉字中线 + Hershey (推荐)</option>
-                <option value="system_skeleton">离线系统字体骨架 (无需网络)</option>
-                <option value="custom_json">自定义单线 JSON 字体</option>
-              </select>
-            </label>
-            <label id="sys-font-field" class="field hidden">
-              <span>系统字体族</span>
-              <input id="sys-font-family" type="text" value='"KaiTi", "STKaiti", "Kaiti SC", serif' />
-            </label>
-            <div id="custom-font-field" class="field hidden">
-              <span>导入 JSON 字体</span>
-              <label class="btn btn-sm btn-ghost file-btn">
-                选择单线 JSON 文件
-                <input id="import-font-input" type="file" accept=".json,application/json" hidden />
-              </label>
-            </div>
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title">纸张与模板</span>
-            <label class="checkbox-inline">
-              <input id="show-guides" type="checkbox" checked />
-              <span>参考线</span>
-            </label>
           </div>
 
           <div class="form-grid two-col">
             <label class="field">
-              <span>模板类型</span>
+              <span>排版模式</span>
               <select id="template-type">
+                <option value="freeform">收据 / 自由文本框 (PPT模式)</option>
                 <option value="note">横线笔记纸</option>
                 <option value="composition">作文方格纸</option>
                 <option value="blank">空白自由排版</option>
@@ -146,6 +106,8 @@
                 <option value="A5">A5 (148×210)</option>
                 <option value="B5">B5 (176×250)</option>
                 <option value="A3">A3 (297×420)</option>
+                <option value="RECEIPT_STD">三联收据 (190×93)</option>
+                <option value="RECEIPT_WIDE">大号收据 (210×100)</option>
                 <option value="CUSTOM">自定义 (mm)</option>
               </select>
             </label>
@@ -167,13 +129,13 @@
               <input id="paper-landscape" type="checkbox" />
               <span>横向纸张</span>
             </label>
-            <label class="checkbox-inline">
+            <label id="indent-check-wrap" class="checkbox-inline">
               <input id="first-line-indent" type="checkbox" checked />
               <span>段首缩进两格</span>
             </label>
           </div>
 
-          <!-- 常规排版参数 -->
+          <!-- 常规长文本排版参数 -->
           <div id="flow-layout-fields" class="form-grid two-col">
             <label class="field">
               <span>字号 (mm)</span>
@@ -257,14 +219,230 @@
           </div>
         </section>
 
-        <section class="card">
+        <!-- 自由文本框 / 收据套打面板（freeform 模式下显示） -->
+        <section id="freeform-panel" class="card hidden">
           <div class="card-head">
-            <span class="card-title">手写自然度微扰</span>
-            <button id="reroll-seed-btn" type="button" class="btn btn-xs btn-ghost">重随机</button>
+            <span class="card-title">收据字段 / 自由文本框</span>
+            <div class="card-actions">
+              <button id="add-box-btn" type="button" class="btn btn-xs btn-primary">+ 新建框</button>
+              <button id="demo-receipt-btn" type="button" class="btn btn-xs btn-ghost">收据示例</button>
+            </div>
+          </div>
+
+          <div class="inline-row wrap-row">
+            <button id="lock-all-boxes-btn" type="button" class="btn btn-xs btn-ghost">锁定全部</button>
+            <button id="export-tpl-btn" type="button" class="btn btn-xs btn-ghost">导出模板</button>
+            <label class="btn btn-xs btn-ghost file-btn">
+              导入模板
+              <input id="import-tpl-input" type="file" accept=".json,application/json" hidden />
+            </label>
+          </div>
+
+          <!-- 快捷填单列表 -->
+          <div id="textbox-list" class="textbox-list"></div>
+
+          <!-- 金额转中文大写小工具 -->
+          <div class="rmb-helper">
+            <input id="rmb-input" type="number" step="0.01" min="0" class="input-xs mono" placeholder="输入金额如 1280.5" style="flex:1" />
+            <button id="rmb-convert-btn" type="button" class="btn btn-xs btn-ghost">转大写填入</button>
+          </div>
+
+          <!-- 当前选中文本框精确属性 -->
+          <div id="textbox-inspector" class="box-inspector hidden">
+            <div class="card-head">
+              <span class="helper-text" style="font-weight:700">选中框属性（支持画布拖拽与方向键微调）</span>
+              <button id="box-delete-btn" type="button" class="btn btn-xs btn-danger">删除</button>
+            </div>
+            <div class="form-grid two-col">
+              <label class="field">
+                <span>字段名</span>
+                <input id="box-name" type="text" />
+              </label>
+              <label class="field">
+                <span>对齐</span>
+                <select id="box-align">
+                  <option value="left">左对齐</option>
+                  <option value="center">居中</option>
+                  <option value="right">右对齐</option>
+                </select>
+              </label>
+              <label class="field full-span">
+                <span>文本内容</span>
+                <textarea id="box-text" rows="2"></textarea>
+              </label>
+              <label class="field">
+                <span>X (mm)</span>
+                <input id="box-x" type="number" step="0.5" />
+              </label>
+              <label class="field">
+                <span>Y (mm)</span>
+                <input id="box-y" type="number" step="0.5" />
+              </label>
+              <label class="field">
+                <span>宽度 (mm)</span>
+                <input id="box-w" type="number" min="6" step="0.5" />
+              </label>
+              <label class="field">
+                <span>高度 (mm)</span>
+                <input id="box-h" type="number" min="4" step="0.5" />
+              </label>
+              <label class="field">
+                <span>字号 (mm)</span>
+                <input id="box-fontsize" type="number" min="2" max="40" step="0.2" />
+              </label>
+              <label class="field">
+                <span>字距 (mm)</span>
+                <input id="box-spacing" type="number" min="-1" max="15" step="0.1" />
+              </label>
+              <label class="field">
+                <span>行高 (mm)</span>
+                <input id="box-lineheight" type="number" min="3" max="50" step="0.5" />
+              </label>
+            </div>
+            <div class="form-row-checks">
+              <label class="checkbox-inline">
+                <input id="box-wrap" type="checkbox" checked />
+                <span>自动换行</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="box-locked" type="checkbox" />
+                <span>锁定位置</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="box-visible" type="checkbox" checked />
+                <span>参与书写</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- 普通文本输入卡片（非 freeform 时显示） -->
+        <section id="text-editor-card" class="card">
+          <div class="card-head">
+            <span class="card-title">书写内容</span>
+            <div class="card-actions">
+              <label class="btn btn-xs btn-ghost file-btn" title="导入 SVG 矢量图进行绘制">
+                导入 SVG
+                <input id="import-svg-input" type="file" accept=".svg,image/svg+xml" hidden />
+              </label>
+              <label class="btn btn-xs btn-ghost file-btn" title="导入外部 .gcode / .nc 文件到画布预览并发送">
+                导入 G-code
+                <input id="import-gcode-input" type="file" accept=".gcode,.gco,.g,.nc,.ngc,.tap,.txt" hidden />
+              </label>
+            </div>
+          </div>
+
+          <textarea id="text-input" class="text-editor" rows="5" placeholder="输入需要书写的中文、英文或标点..."></textarea>
+          <div id="font-load-status" class="helper-text">汉字笔画按需自动加载并缓存到浏览器</div>
+          <div id="external-mode-banner" class="banner hidden">
+            <span id="external-mode-label">当前为外部导入预览模式</span>
+            <button id="exit-external-btn" type="button" class="btn btn-xs btn-ghost">返回文本排版</button>
+          </div>
+        </section>
+
+        <!-- 页面背景底图模板（全模式可用，收据对齐神器） -->
+        <section id="bg-template-card" class="card">
+          <div class="card-head">
+            <span class="card-title">页面背景底图（对齐参考）</span>
+            <div class="card-actions">
+              <label class="btn btn-xs btn-ghost file-btn" title="也可直接将图片拖拽到右侧画布上">
+                上传底图
+                <input id="import-bg-input" type="file" accept="image/*" hidden />
+              </label>
+              <button id="bg-clear-btn" type="button" class="btn btn-xs btn-ghost">清除</button>
+            </div>
+          </div>
+          <div class="form-row-checks">
+            <label class="checkbox-inline">
+              <input id="bg-visible" type="checkbox" checked />
+              <span>显示底图</span>
+            </label>
+            <label class="field" style="flex:1">
+              <span>透明度 (<span id="val-bg-opacity">55%</span>)</span>
+              <input id="bg-opacity" type="range" min="0.05" max="1" step="0.05" value="0.55" />
+            </label>
           </div>
           <div class="form-grid two-col">
             <label class="field">
-              <span>字号抖动 (<span id="val-size-jitter">4%</span>)</span>
+              <span>铺满方式</span>
+              <select id="bg-fit-mode">
+                <option value="stretch">拉伸铺满纸张</option>
+                <option value="contain">保持比例居中</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>缩放倍率</span>
+              <input id="bg-scale" type="number" min="0.2" max="3" step="0.02" value="1" />
+            </label>
+            <label class="field">
+              <span>底图 X 偏移 (mm)</span>
+              <input id="bg-offset-x" type="number" step="0.5" value="0" />
+            </label>
+            <label class="field">
+              <span>底图 Y 偏移 (mm)</span>
+              <input id="bg-offset-y" type="number" step="0.5" value="0" />
+            </label>
+          </div>
+          <div class="helper-text">可上传收据拍照/扫描图或直接拖入画布，仅作对齐参考，不会输出 G-code。</div>
+        </section>
+
+        <!-- 矢量单线字体与个人录字 -->
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">矢量单线字体</span>
+            <button id="open-recorder-btn" type="button" class="btn btn-xs btn-ghost">✍️ 录制手写字</button>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>字体方案</span>
+              <select id="font-mode">
+                <option value="hanzi_medians">在线汉字中线 + Hershey (规范笔顺)</option>
+                <option value="web_handwriting">开源中文手写字体 (马善政 / 龙藏 / 草书)</option>
+                <option value="system_skeleton">离线系统字体骨架 (无需网络)</option>
+                <option value="custom_json">自定义单线 JSON 字体</option>
+              </select>
+            </label>
+            <label id="web-font-field" class="field hidden">
+              <span>选择开源手写字体</span>
+              <select id="web-font-select"></select>
+            </label>
+            <label id="sys-font-field" class="field hidden">
+              <span>系统字体族</span>
+              <input id="sys-font-family" type="text" value='"KaiTi", "STKaiti", "Kaiti SC", serif' />
+            </label>
+            <div id="custom-font-field" class="field hidden">
+              <span>导入 JSON 字体</span>
+              <label class="btn btn-sm btn-ghost file-btn">
+                选择单线 JSON 文件
+                <input id="import-font-input" type="file" accept=".json,application/json" hidden />
+              </label>
+            </div>
+            <label class="checkbox-inline">
+              <input id="use-personal-glyphs" type="checkbox" checked />
+              <span>优先使用我录制的手写字/数字 (<span id="personal-glyph-count">0</span>字)</span>
+            </label>
+          </div>
+        </section>
+
+        <!-- 手写自然度 & 借鉴炽写 TPS 形变 -->
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">仿手写形变（TPS + 曲线平滑）</span>
+            <button id="reroll-seed-btn" type="button" class="btn btn-xs btn-ghost">重随机</button>
+          </div>
+          <div class="form-row-checks">
+            <label class="checkbox-inline">
+              <input id="stroke-smooth" type="checkbox" checked />
+              <span>Catmull-Rom 笔画圆滑</span>
+            </label>
+          </div>
+          <div class="form-grid two-col">
+            <label class="field">
+              <span>TPS 骨架形变 (<span id="val-tps-strength">35%</span>)</span>
+              <input id="tps-strength" type="range" min="0" max="1" step="0.05" value="0.35" />
+            </label>
+            <label class="field">
+              <span>字号与笔画微变 (<span id="val-size-jitter">4%</span>)</span>
               <input id="size-jitter" type="range" min="0" max="0.2" step="0.01" value="0.04" />
             </label>
             <label class="field">
@@ -275,7 +453,7 @@
               <span>基线起伏 (<span id="val-baseline-jitter">0.25mm</span>)</span>
               <input id="baseline-jitter" type="range" min="0" max="2" step="0.05" value="0.25" />
             </label>
-            <label class="field">
+            <label class="field full-span">
               <span>笔迹微颤 (<span id="val-stroke-noise">0.05mm</span>)</span>
               <input id="stroke-noise" type="range" min="0" max="0.3" step="0.01" value="0.05" />
             </label>
@@ -633,6 +811,48 @@
       <div class="spacer"></div>
       <button id="gcode-copy-btn" type="button" class="btn btn-ghost">复制全部</button>
       <button id="gcode-download-btn" type="button" class="btn btn-primary">下载 .gcode</button>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 4: 个人手写字库 / 签名录制器 -->
+  <dialog id="recorder-dialog" class="modal">
+    <div class="modal-head">
+      <h2>个人手写字库 / 签名录制器（单线轨迹）</h2>
+      <button id="rec-close-btn" type="button" class="btn btn-icon">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="rec-layout">
+        <div class="rec-pad-col">
+          <canvas id="rec-pad" width="280" height="280" class="rec-pad"></canvas>
+          <div class="inline-row" style="margin-top:8px">
+            <button id="rec-undo-btn" type="button" class="btn btn-sm btn-ghost">撤销一笔</button>
+            <button id="rec-clear-btn" type="button" class="btn btn-sm btn-ghost">清空</button>
+            <button id="rec-del-btn" type="button" class="btn btn-sm btn-danger">删除此字</button>
+            <button id="rec-save-btn" type="button" class="btn btn-sm btn-primary" style="flex:1">保存该字</button>
+          </div>
+        </div>
+        <div class="rec-side-col">
+          <label class="field">
+            <span>当前录制字符（可输入任意汉字/数字/符号）</span>
+            <input id="rec-char-input" type="text" maxlength="2" class="input-sm" value="0" />
+          </label>
+
+          <div class="panel-tabs" style="margin-top:8px">
+            <button type="button" class="tab-btn active" data-rec-group="digits">数字与日期</button>
+            <button type="button" class="tab-btn" data-rec-group="rmb">大写金额</button>
+          </div>
+          <div id="rec-chips" class="rec-chips"></div>
+
+          <div id="rec-status" class="helper-text" style="margin-top:8px"></div>
+          <div class="inline-row" style="margin-top:10px">
+            <button id="rec-export-btn" type="button" class="btn btn-xs btn-ghost">导出个人字库 JSON</button>
+            <label class="btn btn-xs btn-ghost file-btn">
+              导入字库 JSON
+              <input id="rec-import-input" type="file" accept=".json,application/json" hidden />
+            </label>
+          </div>
+        </div>
+      </div>
     </div>
   </dialog>
 

@@ -9,20 +9,28 @@ import {
   parseGcodeToPreviewPage,
 } from './grbl/gcode.js';
 import { FontEngine } from './fonts/engine.js';
+import { WEB_HANDWRITING_FONTS } from './fonts/skeleton.js';
 import { parseCustomJsonFont, parseSvgToStrokes } from './fonts/custom-font.js';
+import { createReceiptDemoBoxes, numberToChineseRmb } from './layout/templates.js';
 import { typesetDocument } from './layout/typesetter.js';
 import { CanvasPreview } from './ui/canvas-preview.js';
 import {
   DEVICE_PRESETS,
   applyDirectionPreset,
+  clearBackgroundImage,
+  exportReceiptTemplateJson,
   loadAppState,
+  loadBackgroundImage,
+  parseReceiptTemplateJson,
   saveAppState,
+  saveBackgroundImage,
 } from './ui/device-config.js';
 import {
   Esp32DialogController,
   FirmwareDialogController,
   GcodeDialogController,
 } from './ui/settings-dialog.js';
+import { GlyphRecorderDialog } from './ui/glyph-recorder.js';
 
 const state = loadAppState();
 document.documentElement.dataset.theme = state.theme;
@@ -36,17 +44,16 @@ const fontEngine = new FontEngine();
 let pages = [];
 let activePageIndex = 0;
 let svgData = null;
-let importedGcodePage = null; // 外部导入的 .gcode 预览页
+let importedGcodePage = null;
 let penIsDownTest = false;
 let currentGcodeResult = { lines: [], text: '', stats: {} };
 
-// DOM 引用
+// 当前选中的自由文本框 ID & 背景底图 DataURL/Image 对象
+let selectedBoxId = state.textBoxes?.[0]?.id || null;
+let bgDataUrl = null;
+let bgImageEl = null;
+
 const $ = (id) => document.getElementById(id);
-const canvasEl = $('preview-canvas');
-const preview = new CanvasPreview(canvasEl, ({ playing, progress }) => {
-  $('playback-slider').value = String(progress);
-  $('play-preview-btn').textContent = playing ? '⏸ 暂停' : '▶ 回放';
-});
 
 function showToast(message, type = 'info') {
   const container = $('toast-container');
@@ -70,6 +77,41 @@ function appendLog(dir, text) {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
+const preview = new CanvasPreview($('preview-canvas'), {
+  onPlaybackUpdate: ({ playing, progress }) => {
+    $('playback-slider').value = String(progress);
+    $('play-preview-btn').textContent = playing ? '⏸ 暂停' : '▶ 回放';
+  },
+  onSelectBox: (boxId) => {
+    selectedBoxId = boxId;
+    renderTextboxList();
+    syncSelectedBoxInspector();
+  },
+  onBoxTransform: (boxId, patch, commit) => {
+    const box = state.textBoxes.find((b) => b.id === boxId);
+    if (!box) return;
+    Object.assign(box, patch);
+    if (selectedBoxId === boxId) {
+      syncSelectedBoxInspectorValuesOnly(box);
+    }
+    if (commit) {
+      rebuildDocument();
+    }
+  },
+  onEditBox: (boxId) => {
+    selectedBoxId = boxId;
+    renderTextboxList();
+    syncSelectedBoxInspector();
+    // 切换左侧到排版标签页并聚焦文本编辑框
+    document.querySelector('[data-left-tab="typeset"]')?.click();
+    $('box-text')?.focus();
+    $('box-text')?.select();
+  },
+  onDropImage: (file) => {
+    loadBackgroundFile(file);
+  },
+});
+
 // ---- 弹窗实例 ----
 const fwDialog = new FirmwareDialogController($('fw-dialog'), controller, showToast);
 const espDialog = new Esp32DialogController(
@@ -80,11 +122,37 @@ const espDialog = new Esp32DialogController(
   showToast
 );
 const gcodeDialog = new GcodeDialogController($('gcode-dialog'), showToast);
+const recorderDialog = new GlyphRecorderDialog(
+  $('recorder-dialog'),
+  fontEngine,
+  () => {
+    updatePersonalGlyphCount();
+    rebuildDocument();
+  },
+  showToast
+);
+
+// ---- 填充 Web 手写字体下拉框 ----
+function initWebHandwritingSelect() {
+  const sel = $('web-font-select');
+  sel.innerHTML = '';
+  for (const f of WEB_HANDWRITING_FONTS) {
+    const opt = document.createElement('option');
+    opt.value = f.family;
+    opt.textContent = f.label;
+    sel.appendChild(opt);
+  }
+}
+
+function updatePersonalGlyphCount() {
+  $('personal-glyph-count').textContent = String(fontEngine.personalGlyphs.size);
+}
 
 // ---- 同步控件与 state ----
 function syncControlsFromState() {
   const d = state.device;
   const l = state.layout;
+  const bg = state.background;
 
   $('theme-toggle-btn').textContent = state.theme === 'dark' ? '☀️' : '🌙';
   $('transport-mode').value = d.transportMode || 'serial';
@@ -95,7 +163,10 @@ function syncControlsFromState() {
 
   $('text-input').value = state.text;
   $('font-mode').value = l.fontMode || 'hanzi_medians';
+  $('web-font-select').value = l.webHandwritingFont || WEB_HANDWRITING_FONTS[0].family;
   $('sys-font-family').value = l.systemFontFamily || '"KaiTi", "STKaiti", "Kaiti SC", serif';
+  $('use-personal-glyphs').checked = l.usePersonalGlyphs !== false;
+  updatePersonalGlyphCount();
   updateFontFieldVisibility();
 
   $('template-type').value = l.templateType || 'note';
@@ -129,6 +200,16 @@ function syncControlsFromState() {
   $('svg-scale').value = String(l.svgScale);
   updateTemplateFieldVisibility();
 
+  $('bg-visible').checked = bg.visible !== false;
+  $('bg-opacity').value = String(bg.opacity ?? 0.55);
+  $('val-bg-opacity').textContent = `${Math.round((bg.opacity ?? 0.55) * 100)}%`;
+  $('bg-fit-mode').value = bg.fitMode || 'stretch';
+  $('bg-scale').value = String(bg.scale ?? 1.0);
+  $('bg-offset-x').value = String(bg.offsetXMm ?? 0);
+  $('bg-offset-y').value = String(bg.offsetYMm ?? 0);
+
+  $('stroke-smooth').checked = l.strokeSmooth !== false;
+  $('tps-strength').value = String(l.tpsStrength ?? 0.35);
   $('size-jitter').value = String(l.sizeJitter);
   $('angle-jitter').value = String(l.angleJitterDeg);
   $('baseline-jitter').value = String(l.baselineJitterMm);
@@ -156,6 +237,9 @@ function syncControlsFromState() {
   $('offset-y').value = String(d.offsetY ?? 0);
   $('flip-180').checked = Boolean(d.flip180);
   $('auto-set-origin').checked = Boolean(d.autoSetOrigin);
+
+  renderTextboxList();
+  syncSelectedBoxInspector();
 }
 
 function updateTransportOptionVisibility() {
@@ -166,13 +250,21 @@ function updateTransportOptionVisibility() {
 
 function updateFontFieldVisibility() {
   const mode = $('font-mode').value;
+  $('web-font-field').classList.toggle('hidden', mode !== 'web_handwriting');
   $('sys-font-field').classList.toggle('hidden', mode !== 'system_skeleton');
   $('custom-font-field').classList.toggle('hidden', mode !== 'custom_json');
 }
 
 function updateTemplateFieldVisibility() {
   const tpl = $('template-type').value;
-  $('flow-layout-fields').classList.toggle('hidden', tpl === 'composition' || tpl === 'svg');
+  const isFree = tpl === 'freeform';
+  $('freeform-panel').classList.toggle('hidden', !isFree);
+  $('text-editor-card').classList.toggle('hidden', isFree);
+  $('flow-layout-fields').classList.toggle(
+    'hidden',
+    isFree || tpl === 'composition' || tpl === 'svg'
+  );
+  $('indent-check-wrap').classList.toggle('hidden', isFree || tpl === 'svg');
   $('comp-layout-fields').classList.toggle('hidden', tpl !== 'composition');
   $('svg-layout-fields').classList.toggle('hidden', tpl !== 'svg');
   $('custom-paper-row').classList.toggle('hidden', $('paper-preset').value !== 'CUSTOM');
@@ -186,14 +278,142 @@ function updatePenFieldVisibility() {
 }
 
 function updateJitterLabels() {
+  $('val-tps-strength').textContent = `${Math.round((state.layout.tpsStrength || 0) * 100)}%`;
   $('val-size-jitter').textContent = `${Math.round(state.layout.sizeJitter * 100)}%`;
   $('val-angle-jitter').textContent = `${state.layout.angleJitterDeg}°`;
   $('val-baseline-jitter').textContent = `${state.layout.baselineJitterMm}mm`;
   $('val-stroke-noise').textContent = `${state.layout.strokeNoiseMm}mm`;
 }
 
+// ---- 自由文本框列表 & 属性面板 ----
+function renderTextboxList() {
+  const listEl = $('textbox-list');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  for (const box of state.textBoxes || []) {
+    const row = document.createElement('div');
+    row.className = `tb-row${box.id === selectedBoxId ? ' active' : ''}`;
+
+    const label = document.createElement('span');
+    label.className = 'tb-label';
+    label.textContent = `${box.locked ? '🔒' : ''}${box.name || '字段'}`;
+    label.title = `${box.name} (${box.xMm}, ${box.yMm})`;
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'tb-inline-input';
+    input.value = box.text || '';
+    input.placeholder = '输入内容...';
+    input.addEventListener('focus', () => {
+      if (selectedBoxId !== box.id) {
+        selectedBoxId = box.id;
+        preview.setSelectedBoxId(box.id);
+        syncSelectedBoxInspector();
+        Array.from(listEl.children).forEach((el, idx) => {
+          el.classList.toggle('active', state.textBoxes[idx]?.id === box.id);
+        });
+      }
+    });
+    input.addEventListener('input', () => {
+      box.text = input.value;
+      if (selectedBoxId === box.id) {
+        $('box-text').value = box.text;
+      }
+      scheduleRebuild();
+    });
+
+    const lockBtn = document.createElement('button');
+    lockBtn.type = 'button';
+    lockBtn.className = 'btn btn-xs btn-ghost';
+    lockBtn.textContent = box.locked ? '🔒' : '🔓';
+    lockBtn.title = box.locked ? '解锁位置' : '锁定位置';
+    lockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      box.locked = !box.locked;
+      renderTextboxList();
+      syncSelectedBoxInspector();
+      rebuildDocument();
+    });
+
+    row.addEventListener('click', () => {
+      selectedBoxId = box.id;
+      preview.setSelectedBoxId(box.id);
+      renderTextboxList();
+      syncSelectedBoxInspector();
+    });
+
+    row.append(label, input, lockBtn);
+    listEl.appendChild(row);
+  }
+}
+
+function syncSelectedBoxInspector() {
+  const inspector = $('textbox-inspector');
+  const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
+  if (!box) {
+    inspector.classList.add('hidden');
+    return;
+  }
+  inspector.classList.remove('hidden');
+  $('box-name').value = box.name || '';
+  $('box-text').value = box.text || '';
+  $('box-align').value = box.align || 'left';
+  syncSelectedBoxInspectorValuesOnly(box);
+  $('box-fontsize').value = String(box.fontSizeMm ?? 5);
+  $('box-spacing').value = String(box.charSpacingMm ?? 0.5);
+  $('box-lineheight').value = String(box.lineHeightMm ?? 7);
+  $('box-wrap').checked = box.wrap !== false;
+  $('box-locked').checked = Boolean(box.locked);
+  $('box-visible').checked = box.visible !== false;
+}
+
+function syncSelectedBoxInspectorValuesOnly(box) {
+  $('box-x').value = String(box.xMm);
+  $('box-y').value = String(box.yMm);
+  $('box-w').value = String(box.widthMm);
+  $('box-h').value = String(box.heightMm);
+}
+
+// ---- 背景底图加载 ----
+function applyBgDataUrl(dataUrl) {
+  bgDataUrl = dataUrl;
+  if (!dataUrl) {
+    bgImageEl = null;
+    preview.setBackgroundImage(null, state.background);
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    bgImageEl = img;
+    preview.setBackgroundImage(img, state.background);
+  };
+  img.src = dataUrl;
+}
+
+function loadBackgroundFile(file) {
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const dataUrl = String(reader.result || '');
+    state.background.visible = true;
+    $('bg-visible').checked = true;
+    applyBgDataUrl(dataUrl);
+    await saveBackgroundImage(dataUrl);
+    saveAppState(state);
+    showToast('已加载页面背景底图并保存到本地缓存', 'success');
+  };
+  reader.readAsDataURL(file);
+}
+
 // ---- 排版与画布更新 ----
 let typesetSeq = 0;
+let rebuildTimer = null;
+
+function scheduleRebuild(delay = 140) {
+  clearTimeout(rebuildTimer);
+  rebuildTimer = setTimeout(() => rebuildDocument(), delay);
+}
+
 async function rebuildDocument({ resetPlayback = false } = {}) {
   const seq = ++typesetSeq;
   saveAppState(state);
@@ -208,9 +428,14 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
   }
   $('external-mode-banner').classList.add('hidden');
 
-  if (state.layout.templateType !== 'svg') {
+  const tpl = state.layout.templateType;
+  if (tpl !== 'svg') {
+    const sourceText =
+      tpl === 'freeform'
+        ? (state.textBoxes || []).map((b) => b.text || '').join('')
+        : state.text;
     const statusEl = $('font-load-status');
-    await fontEngine.prepareText(state.text, state.layout, (done, total) => {
+    await fontEngine.prepareText(sourceText, state.layout, (done, total) => {
       if (seq !== typesetSeq) return;
       statusEl.textContent = `正在下载汉字笔画数据: ${done}/${total}`;
     });
@@ -218,11 +443,14 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
     statusEl.textContent =
       state.layout.fontMode === 'system_skeleton'
         ? '离线系统字体骨架模式（无需网络）'
-        : '汉字笔画已就绪（已缓存在本地 IndexedDB）';
+        : state.layout.fontMode === 'web_handwriting'
+          ? '开源手写字体骨架提取已就绪'
+          : '汉字笔画已就绪（已缓存在本地 IndexedDB）';
   }
 
   pages = typesetDocument({
     text: state.text,
+    textBoxes: state.textBoxes,
     svgData,
     layoutConfig: state.layout,
     fontEngine,
@@ -242,7 +470,11 @@ function renderPageTabs() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `page-tab${idx === activePageIndex ? ' active' : ''}`;
-    btn.textContent = importedGcodePage ? '外部 G-code' : `第 ${idx + 1} 页`;
+    btn.textContent = importedGcodePage
+      ? '外部 G-code'
+      : state.layout.templateType === 'freeform'
+        ? '自由套打页'
+        : `第 ${idx + 1} 页`;
     btn.addEventListener('click', () => {
       activePageIndex = idx;
       renderPageTabs();
@@ -255,6 +487,7 @@ function renderPageTabs() {
 function showActivePage({ resetPlayback = false } = {}) {
   const page = pages[activePageIndex];
   if (!page) return;
+  preview.selectedBoxId = selectedBoxId;
   preview.setPage(page, state.device, { resetPlayback });
 
   if (importedGcodePage?.importedLines) {
@@ -289,12 +522,30 @@ document.querySelectorAll('[data-left-tab]').forEach((btn) => {
   });
 });
 
-let textTimer = null;
+$('quick-receipt-btn').addEventListener('click', () => {
+  importedGcodePage = null;
+  state.layout.templateType = 'freeform';
+  state.layout.paperPreset = 'RECEIPT_STD';
+  state.layout.landscape = true;
+  if (!state.textBoxes || state.textBoxes.length === 0) {
+    state.textBoxes = createReceiptDemoBoxes();
+  }
+  selectedBoxId = state.textBoxes[0]?.id || null;
+  $('template-type').value = 'freeform';
+  $('paper-preset').value = 'RECEIPT_STD';
+  $('paper-landscape').checked = true;
+  updateTemplateFieldVisibility();
+  renderTextboxList();
+  syncSelectedBoxInspector();
+  preview._needsInitialFit = true;
+  rebuildDocument({ resetPlayback: true });
+  showToast('已切换为三联收据自由套打模式 (190 × 93 mm)', 'success');
+});
+
 $('text-input').addEventListener('input', (e) => {
   state.text = e.target.value;
   importedGcodePage = null;
-  clearTimeout(textTimer);
-  textTimer = setTimeout(() => rebuildDocument(), 180);
+  scheduleRebuild(180);
 });
 
 const bindLayoutInput = (id, key, parser = (v) => v, onAfter) => {
@@ -307,8 +558,13 @@ const bindLayoutInput = (id, key, parser = (v) => v, onAfter) => {
 };
 
 bindLayoutInput('font-mode', 'fontMode', String, () => updateFontFieldVisibility());
+bindLayoutInput('web-font-select', 'webHandwritingFont', String);
 bindLayoutInput('sys-font-family', 'systemFontFamily', String);
-bindLayoutInput('template-type', 'templateType', String, () => updateTemplateFieldVisibility());
+bindLayoutInput('use-personal-glyphs', 'usePersonalGlyphs', Boolean);
+bindLayoutInput('template-type', 'templateType', String, () => {
+  updateTemplateFieldVisibility();
+  preview._needsInitialFit = true;
+});
 bindLayoutInput('paper-preset', 'paperPreset', String, () => {
   updateTemplateFieldVisibility();
   preview._needsInitialFit = true;
@@ -341,6 +597,8 @@ bindLayoutInput('svg-offset-x', 'svgOffsetXMm', Number);
 bindLayoutInput('svg-offset-y', 'svgOffsetYMm', Number);
 bindLayoutInput('svg-scale', 'svgScale', Number);
 
+bindLayoutInput('stroke-smooth', 'strokeSmooth', Boolean);
+bindLayoutInput('tps-strength', 'tpsStrength', Number, updateJitterLabels);
 bindLayoutInput('size-jitter', 'sizeJitter', Number, updateJitterLabels);
 bindLayoutInput('angle-jitter', 'angleJitterDeg', Number, updateJitterLabels);
 bindLayoutInput('baseline-jitter', 'baselineJitterMm', Number, updateJitterLabels);
@@ -351,7 +609,184 @@ $('reroll-seed-btn').addEventListener('click', () => {
   rebuildDocument();
 });
 
-// 导入 SVG / 外部 G-code / 自定义 JSON 字体
+// ---- 自由文本框按钮与属性绑定 ----
+$('add-box-btn').addEventListener('click', () => {
+  const id = `box_${Date.now().toString(36)}`;
+  const newBox = {
+    id,
+    name: `文本框 ${(state.textBoxes?.length || 0) + 1}`,
+    text: '新字段内容',
+    xMm: 25,
+    yMm: 25,
+    widthMm: 60,
+    heightMm: 10,
+    fontSizeMm: 5.0,
+    charSpacingMm: 0.5,
+    lineHeightMm: 7.5,
+    align: 'left',
+    wrap: true,
+    locked: false,
+    visible: true,
+  };
+  state.textBoxes = [...(state.textBoxes || []), newBox];
+  selectedBoxId = id;
+  renderTextboxList();
+  syncSelectedBoxInspector();
+  rebuildDocument();
+});
+
+$('demo-receipt-btn').addEventListener('click', () => {
+  state.textBoxes = createReceiptDemoBoxes();
+  state.layout.paperPreset = 'RECEIPT_STD';
+  state.layout.landscape = true;
+  selectedBoxId = state.textBoxes[0].id;
+  $('paper-preset').value = 'RECEIPT_STD';
+  $('paper-landscape').checked = true;
+  renderTextboxList();
+  syncSelectedBoxInspector();
+  preview._needsInitialFit = true;
+  rebuildDocument({ resetPlayback: true });
+  showToast('已重置为经典三联收据字段布局', 'info');
+});
+
+$('lock-all-boxes-btn').addEventListener('click', () => {
+  const anyUnlocked = (state.textBoxes || []).some((b) => !b.locked);
+  for (const b of state.textBoxes || []) {
+    b.locked = anyUnlocked;
+  }
+  $('lock-all-boxes-btn').textContent = anyUnlocked ? '解锁全部' : '锁定全部';
+  renderTextboxList();
+  syncSelectedBoxInspector();
+  rebuildDocument();
+});
+
+$('export-tpl-btn').addEventListener('click', () => {
+  const json = exportReceiptTemplateJson(state, bgDataUrl);
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'receipt_template.json';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+$('import-tpl-input').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const txt = await file.text();
+    const data = parseReceiptTemplateJson(txt);
+    state.textBoxes = data.textBoxes;
+    state.layout.templateType = 'freeform';
+    if (data.paperPreset) state.layout.paperPreset = data.paperPreset;
+    if (data.customWidthMm) state.layout.customWidthMm = data.customWidthMm;
+    if (data.customHeightMm) state.layout.customHeightMm = data.customHeightMm;
+    if (typeof data.landscape === 'boolean') state.layout.landscape = data.landscape;
+    if (data.background) state.background = { ...state.background, ...data.background };
+    if (data.backgroundImageDataUrl) {
+      applyBgDataUrl(data.backgroundImageDataUrl);
+      await saveBackgroundImage(data.backgroundImageDataUrl);
+    }
+    selectedBoxId = state.textBoxes[0]?.id || null;
+    syncControlsFromState();
+    preview._needsInitialFit = true;
+    await rebuildDocument({ resetPlayback: true });
+    showToast(`已导入收据模板（${state.textBoxes.length} 个文本框）`, 'success');
+  } catch (err) {
+    showToast(`模板导入失败：${err.message}`, 'error');
+  }
+});
+
+$('rmb-convert-btn').addEventListener('click', () => {
+  const val = $('rmb-input').value;
+  if (!val) return showToast('请输入小写金额数字', 'warning');
+  const upper = numberToChineseRmb(val);
+  if (!upper) return showToast('金额格式无效', 'warning');
+
+  const boxes = state.textBoxes || [];
+  const upperBox =
+    boxes.find((b) => (b.name || '').includes('大写')) ||
+    boxes.find((b) => b.id === selectedBoxId);
+  const lowerBox = boxes.find((b) => (b.name || '').includes('小写'));
+
+  if (upperBox) upperBox.text = upper;
+  if (lowerBox && Number.isFinite(Number(val))) {
+    lowerBox.text = Number(val).toFixed(2);
+  }
+  renderTextboxList();
+  syncSelectedBoxInspector();
+  rebuildDocument();
+  showToast(`已填入大写：${upper}`, 'success');
+});
+
+const bindBoxInput = (id, key, parser = (v) => v, onAfter) => {
+  $(id).addEventListener('input', (e) => {
+    const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
+    if (!box) return;
+    box[key] = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
+    onAfter?.(box);
+    scheduleRebuild(100);
+  });
+};
+
+bindBoxInput('box-name', 'name', String, () => renderTextboxList());
+bindBoxInput('box-text', 'text', String, () => renderTextboxList());
+bindBoxInput('box-align', 'align', String);
+bindBoxInput('box-x', 'xMm', Number);
+bindBoxInput('box-y', 'yMm', Number);
+bindBoxInput('box-w', 'widthMm', (v) => Math.max(6, Number(v)));
+bindBoxInput('box-h', 'heightMm', (v) => Math.max(4, Number(v)));
+bindBoxInput('box-fontsize', 'fontSizeMm', (v) => Math.max(2, Number(v)));
+bindBoxInput('box-spacing', 'charSpacingMm', Number);
+bindBoxInput('box-lineheight', 'lineHeightMm', (v) => Math.max(3, Number(v)));
+bindBoxInput('box-wrap', 'wrap', Boolean);
+bindBoxInput('box-locked', 'locked', Boolean, () => renderTextboxList());
+bindBoxInput('box-visible', 'visible', Boolean);
+
+$('box-delete-btn').addEventListener('click', () => {
+  if (!selectedBoxId) return;
+  state.textBoxes = (state.textBoxes || []).filter((b) => b.id !== selectedBoxId);
+  selectedBoxId = state.textBoxes[0]?.id || null;
+  renderTextboxList();
+  syncSelectedBoxInspector();
+  rebuildDocument();
+});
+
+// ---- 页面背景底图绑定 ----
+$('import-bg-input').addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (file) loadBackgroundFile(file);
+});
+
+$('bg-clear-btn').addEventListener('click', async () => {
+  applyBgDataUrl(null);
+  await clearBackgroundImage();
+  saveAppState(state);
+  showToast('已清除页面背景底图', 'info');
+});
+
+const bindBgInput = (id, key, parser = (v) => v, onAfter) => {
+  $(id).addEventListener('input', (e) => {
+    state.background[key] = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
+    onAfter?.(state.background[key]);
+    preview.setBackgroundImage(bgImageEl, state.background);
+    saveAppState(state);
+  });
+};
+
+bindBgInput('bg-visible', 'visible', Boolean);
+bindBgInput('bg-opacity', 'opacity', Number, (v) => {
+  $('val-bg-opacity').textContent = `${Math.round(v * 100)}%`;
+});
+bindBgInput('bg-fit-mode', 'fitMode', String);
+bindBgInput('bg-scale', 'scale', Number);
+bindBgInput('bg-offset-x', 'offsetXMm', Number);
+bindBgInput('bg-offset-y', 'offsetYMm', Number);
+
+// ---- 导入 SVG / 外部 G-code / 自定义 JSON 字体 ----
 $('import-svg-input').addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
@@ -410,7 +845,7 @@ $('import-font-input').addEventListener('change', async (e) => {
   }
 });
 
-// 机器参数绑定
+// ---- 机器参数绑定 ----
 $('device-preset').addEventListener('change', (e) => {
   const key = e.target.value;
   const preset = DEVICE_PRESETS[key];
@@ -464,7 +899,7 @@ bindDeviceInput('offset-y', 'offsetY', Number);
 bindDeviceInput('flip-180', 'flip180', Boolean);
 bindDeviceInput('auto-set-origin', 'autoSetOrigin', Boolean);
 
-// ---- 画布工具与回放 ----
+// ---- 画布工具与键盘微调 ----
 $('toggle-travel').addEventListener('change', (e) => {
   state.showTravelPaths = e.target.checked;
   preview.setShowTravel(e.target.checked);
@@ -490,6 +925,27 @@ $('playback-speed').addEventListener('change', (e) => {
 window.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+  // 自由文本框模式下方向键微调选中框位置
+  if (
+    state.layout.templateType === 'freeform' &&
+    selectedBoxId &&
+    ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)
+  ) {
+    const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
+    if (box && !box.locked) {
+      e.preventDefault();
+      const step = e.altKey ? 0.1 : e.shiftKey ? 2 : 0.5;
+      if (e.key === 'ArrowLeft') box.xMm = Math.round((box.xMm - step) * 10) / 10;
+      if (e.key === 'ArrowRight') box.xMm = Math.round((box.xMm + step) * 10) / 10;
+      if (e.key === 'ArrowUp') box.yMm = Math.round((box.yMm - step) * 10) / 10;
+      if (e.key === 'ArrowDown') box.yMm = Math.round((box.yMm + step) * 10) / 10;
+      syncSelectedBoxInspectorValuesOnly(box);
+      scheduleRebuild(80);
+      return;
+    }
+  }
+
   if (e.key === '=' || e.key === '+') {
     preview.zoomCenter(1.2);
   } else if (e.key === '-') {
@@ -515,6 +971,7 @@ $('theme-toggle-btn').addEventListener('click', () => {
 $('open-fw-btn').addEventListener('click', () => fwDialog.open());
 $('open-esp-btn').addEventListener('click', () => espDialog.open());
 $('open-gcode-btn').addEventListener('click', () => gcodeDialog.open(currentGcodeResult, activePageIndex));
+$('open-recorder-btn').addEventListener('click', () => recorderDialog.open('0'));
 
 // ---- 设备连接与 Grbl 事件 ----
 $('connect-btn').addEventListener('click', async () => {
@@ -702,7 +1159,6 @@ document.querySelectorAll('[data-jog]').forEach((btn) => {
       } else if (action === 'zdown') {
         await controller.jog({ dz: -Math.min(5, step), feed });
       } else {
-        // 屏幕方向点动遵循当前方向映射
         const d = state.device;
         const move = { dx: 0, dy: 0, feed };
         const screenDx = action === 'right' ? step : action === 'left' ? -step : 0;
@@ -772,6 +1228,10 @@ $('console-form').addEventListener('submit', async (e) => {
 });
 
 // ---- 初始化启动 ----
+initWebHandwritingSelect();
 syncControlsFromState();
-appendLog('sys', 'Grbl_ESP32 Web Writer 已启动。支持 USB 串口、Wi-Fi 扩展及内置模拟器测试。');
+loadBackgroundImage().then((url) => {
+  if (url) applyBgDataUrl(url);
+});
+appendLog('sys', 'Grbl_ESP32 Web Writer 已启动（支持收据自由文本框、底图对齐、TPS 形变与个人录字）。');
 rebuildDocument({ resetPlayback: true });

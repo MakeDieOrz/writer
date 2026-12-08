@@ -1,15 +1,31 @@
 /**
- * 高分屏交互式画布预览器（支持缩放、平移、毫米标尺、参考线、空驶路径、动画回放、实时机头跟踪）。
+ * 高分屏交互式画布预览器。
+ * 支持：
+ * - 缩放、平移、毫米标尺、参考线、空驶虚线、动画回放、实时机头跟踪
+ * - 页面背景底图渲染（用于扫描收据/表单套打对齐，不输出 G-code）
+ * - PPT 式自由文本框选中、拖拽移动、E/S/SE 手柄缩放、双击编辑、图片拖放导入
  */
 export class CanvasPreview {
-  constructor(canvas, onPlaybackUpdate) {
+  constructor(canvas, callbacks = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.onPlaybackUpdate = onPlaybackUpdate;
+    if (typeof callbacks === 'function') {
+      this.callbacks = { onPlaybackUpdate: callbacks };
+    } else {
+      this.callbacks = callbacks || {};
+    }
 
     this.page = null;
     this.deviceConfig = null;
     this.showTravel = true;
+
+    // 背景模板图
+    this.bgImage = null;
+    this.bgConfig = { visible: true, opacity: 0.55, fitMode: 'stretch', offsetXMm: 0, offsetYMm: 0, scale: 1.0 };
+
+    // 自由文本框交互状态
+    this.selectedBoxId = null;
+    this.showBoxFrames = true;
 
     // 视图变换（1mm 对应的 CSS 像素数 & 平移偏移）
     this.scale = 2.6;
@@ -18,27 +34,32 @@ export class CanvasPreview {
     this._needsInitialFit = true;
 
     // 回放状态
-    this.playbackProgress = 1; // 0..1，1 表示显示全量
+    this.playbackProgress = 1;
     this.playing = false;
-    this.playbackSpeed = 4; // 1..20
+    this.playbackSpeed = 4;
     this._rafId = null;
     this._lastFrameTs = 0;
 
-    // 预计算的线段累计长度（用于平滑距离回放）
     this._segments = [];
     this._totalDrawLen = 0;
+    this.machineHead = null;
 
-    // 机器实时位置（页面坐标系下的 mm）
-    this.machineHead = null; // { x, y, penDown }
-
-    this._dragging = false;
-    this._dragStart = { x: 0, y: 0, panX: 0, panY: 0 };
+    // 指针拖拽状态
+    this._interaction = null; // { mode: 'pan'|'move-box'|'resize-e'|'resize-s'|'resize-se', ... }
+    this._spaceDown = false;
 
     this._bindEvents();
     this._observeResize();
   }
 
   _bindEvents() {
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') this._spaceDown = true;
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') this._spaceDown = false;
+    });
+
     this.canvas.addEventListener(
       'wheel',
       (e) => {
@@ -54,31 +75,253 @@ export class CanvasPreview {
 
     this.canvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 && e.button !== 1) return;
-      this._dragging = true;
-      this._dragStart = { x: e.clientX, y: e.clientY, panX: this.panX, panY: this.panY };
+      const rect = this.canvas.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const mmX = (cx - this.panX) / this.scale;
+      const mmY = (cy - this.panY) / this.scale;
+
+      // 中键或按住 Space 强制平移画布
+      if (e.button !== 1 && !this._spaceDown && this._isFreeformActive()) {
+        // 1. 先命中当前选中框的缩放手柄
+        const handleHit = this._hitTestHandles(cx, cy);
+        if (handleHit) {
+          const box = this._findBox(this.selectedBoxId);
+          if (box && !box.locked) {
+            this._interaction = {
+              mode: handleHit,
+              boxId: box.id,
+              startMmX: mmX,
+              startMmY: mmY,
+              origW: box.widthMm,
+              origH: box.heightMm,
+              curW: box.widthMm,
+              curH: box.heightMm,
+            };
+            this.canvas.setPointerCapture(e.pointerId);
+            return;
+          }
+        }
+
+        // 2. 再命中文本框本身（逆序命中顶层）
+        const hitBox = this._hitTestBoxes(mmX, mmY);
+        if (hitBox) {
+          this.selectedBoxId = hitBox.id;
+          this.callbacks.onSelectBox?.(hitBox.id);
+          if (!hitBox.locked) {
+            this._interaction = {
+              mode: 'move-box',
+              boxId: hitBox.id,
+              startMmX: mmX,
+              startMmY: mmY,
+              origX: hitBox.xMm,
+              origY: hitBox.yMm,
+              lastDeltaX: 0,
+              lastDeltaY: 0,
+              curX: hitBox.xMm,
+              curY: hitBox.yMm,
+            };
+            this.canvas.style.cursor = 'move';
+          }
+          this.canvas.setPointerCapture(e.pointerId);
+          this.render();
+          return;
+        }
+
+        // 点击空白处取消选中并平移
+        if (this.selectedBoxId) {
+          this.selectedBoxId = null;
+          this.callbacks.onSelectBox?.(null);
+        }
+      }
+
+      this._interaction = {
+        mode: 'pan',
+        startX: e.clientX,
+        startY: e.clientY,
+        panX: this.panX,
+        panY: this.panY,
+      };
       this.canvas.setPointerCapture(e.pointerId);
       this.canvas.style.cursor = 'grabbing';
-    });
-
-    this.canvas.addEventListener('pointermove', (e) => {
-      if (!this._dragging) return;
-      this.panX = this._dragStart.panX + (e.clientX - this._dragStart.x);
-      this.panY = this._dragStart.panY + (e.clientY - this._dragStart.y);
       this.render();
     });
 
+    this.canvas.addEventListener('pointermove', (e) => {
+      const rect = this.canvas.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+
+      if (!this._interaction) {
+        this._updateHoverCursor(cx, cy);
+        return;
+      }
+
+      const it = this._interaction;
+      if (it.mode === 'pan') {
+        this.panX = it.panX + (e.clientX - it.startX);
+        this.panY = it.panY + (e.clientY - it.startY);
+        this.render();
+        return;
+      }
+
+      const mmX = (cx - this.panX) / this.scale;
+      const mmY = (cy - this.panY) / this.scale;
+      const box = this._findBox(it.boxId);
+      if (!box) return;
+
+      if (it.mode === 'move-box') {
+        const dx = Math.round((mmX - it.startMmX) * 10) / 10;
+        const dy = Math.round((mmY - it.startMmY) * 10) / 10;
+        const stepDx = dx - it.lastDeltaX;
+        const stepDy = dy - it.lastDeltaY;
+        it.lastDeltaX = dx;
+        it.lastDeltaY = dy;
+        box.xMm = Math.round((it.origX + dx) * 10) / 10;
+        box.yMm = Math.round((it.origY + dy) * 10) / 10;
+        it.curX = box.xMm;
+        it.curY = box.yMm;
+
+        // 实时平移同 boxId 笔画实现 60fps 跟手拖动
+        if ((stepDx !== 0 || stepDy !== 0) && this.page?.strokes) {
+          for (const s of this.page.strokes) {
+            if (s.boxId === box.id) {
+              for (const p of s.points) {
+                p.x += stepDx;
+                p.y += stepDy;
+              }
+            }
+          }
+          this._rebuildSegments();
+        }
+        this.callbacks.onBoxTransform?.(box.id, { xMm: box.xMm, yMm: box.yMm }, false);
+        this.render();
+      } else if (it.mode === 'resize-e' || it.mode === 'resize-s' || it.mode === 'resize-se') {
+        const dx = mmX - it.startMmX;
+        const dy = mmY - it.startMmY;
+        if (it.mode !== 'resize-s') {
+          box.widthMm = Math.max(8, Math.round((it.origW + dx) * 10) / 10);
+        }
+        if (it.mode !== 'resize-e') {
+          box.heightMm = Math.max(5, Math.round((it.origH + dy) * 10) / 10);
+        }
+        it.curW = box.widthMm;
+        it.curH = box.heightMm;
+        this.callbacks.onBoxTransform?.(
+          box.id,
+          { widthMm: box.widthMm, heightMm: box.heightMm },
+          false
+        );
+        this.render();
+      }
+    });
+
     const endDrag = (e) => {
-      if (!this._dragging) return;
-      this._dragging = false;
+      if (!this._interaction) return;
+      const it = this._interaction;
+      this._interaction = null;
       this.canvas.style.cursor = 'grab';
       try {
         this.canvas.releasePointerCapture(e.pointerId);
       } catch {
         // ignore
       }
+
+      if (it.mode === 'move-box') {
+        this.callbacks.onBoxTransform?.(it.boxId, { xMm: it.curX, yMm: it.curY }, true);
+      } else if (it.mode === 'resize-e' || it.mode === 'resize-s' || it.mode === 'resize-se') {
+        this.callbacks.onBoxTransform?.(it.boxId, { widthMm: it.curW, heightMm: it.curH }, true);
+      }
+      this.render();
     };
     this.canvas.addEventListener('pointerup', endDrag);
     this.canvas.addEventListener('pointercancel', endDrag);
+
+    this.canvas.addEventListener('dblclick', (e) => {
+      if (!this._isFreeformActive()) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const mmX = (e.clientX - rect.left - this.panX) / this.scale;
+      const mmY = (e.clientY - rect.top - this.panY) / this.scale;
+      const hitBox = this._hitTestBoxes(mmX, mmY);
+      if (hitBox) {
+        this.selectedBoxId = hitBox.id;
+        this.callbacks.onEditBox?.(hitBox.id);
+      }
+    });
+
+    // 支持将底图直接拖放到画布上
+    this.canvas.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault();
+      }
+    });
+    this.canvas.addEventListener('drop', (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file && file.type.startsWith('image/')) {
+        e.preventDefault();
+        this.callbacks.onDropImage?.(file);
+      }
+    });
+  }
+
+  _isFreeformActive() {
+    return this.page?.guides?.type === 'freeform' && Array.isArray(this.page.textBoxes);
+  }
+
+  _findBox(id) {
+    if (!id || !this.page?.textBoxes) return null;
+    return this.page.textBoxes.find((b) => b.id === id) || null;
+  }
+
+  _hitTestBoxes(mmX, mmY) {
+    const boxes = this.page?.textBoxes || [];
+    for (let i = boxes.length - 1; i >= 0; i--) {
+      const b = boxes[i];
+      if (b.visible === false) continue;
+      if (mmX >= b.xMm && mmX <= b.xMm + b.widthMm && mmY >= b.yMm && mmY <= b.yMm + b.heightMm) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  _hitTestHandles(cx, cy) {
+    const box = this._findBox(this.selectedBoxId);
+    if (!box || box.locked || box.visible === false) return null;
+    const x2 = this.panX + (box.xMm + box.widthMm) * this.scale;
+    const y2 = this.panY + (box.yMm + box.heightMm) * this.scale;
+    const midX = this.panX + (box.xMm + box.widthMm / 2) * this.scale;
+    const midY = this.panY + (box.yMm + box.heightMm / 2) * this.scale;
+    const R = 9;
+
+    if (Math.abs(cx - x2) <= R && Math.abs(cy - y2) <= R) return 'resize-se';
+    if (Math.abs(cx - x2) <= R && Math.abs(cy - midY) <= R) return 'resize-e';
+    if (Math.abs(cx - midX) <= R && Math.abs(cy - y2) <= R) return 'resize-s';
+    return null;
+  }
+
+  _updateHoverCursor(cx, cy) {
+    if (!this._isFreeformActive() || this._spaceDown) {
+      this.canvas.style.cursor = 'grab';
+      return;
+    }
+    const h = this._hitTestHandles(cx, cy);
+    if (h === 'resize-se') {
+      this.canvas.style.cursor = 'nwse-resize';
+      return;
+    }
+    if (h === 'resize-e') {
+      this.canvas.style.cursor = 'ew-resize';
+      return;
+    }
+    if (h === 'resize-s') {
+      this.canvas.style.cursor = 'ns-resize';
+      return;
+    }
+    const mmX = (cx - this.panX) / this.scale;
+    const mmY = (cy - this.panY) / this.scale;
+    const hit = this._hitTestBoxes(mmX, mmY);
+    this.canvas.style.cursor = hit ? (hit.locked ? 'pointer' : 'move') : 'grab';
   }
 
   _observeResize() {
@@ -124,6 +367,17 @@ export class CanvasPreview {
     } else {
       this.render();
     }
+  }
+
+  setBackgroundImage(imgEl, bgConfig) {
+    this.bgImage = imgEl;
+    if (bgConfig) this.bgConfig = bgConfig;
+    this.render();
+  }
+
+  setSelectedBoxId(id) {
+    this.selectedBoxId = id;
+    this.render();
   }
 
   setShowTravel(flag) {
@@ -221,8 +475,6 @@ export class CanvasPreview {
     this.zoomAt(w / 2, h / 2, factor);
   }
 
-  // ---- 回放控制 ----
-
   playPlayback() {
     if (this._totalDrawLen <= 0) return;
     if (this.playbackProgress >= 0.999) {
@@ -234,20 +486,22 @@ export class CanvasPreview {
       if (!this.playing) return;
       const dt = Math.min(0.08, (now - this._lastFrameTs) / 1000);
       this._lastFrameTs = now;
-      // 回放速率：每倍速 60mm/s
       const deltaLen = dt * (60 * this.playbackSpeed);
-      this.playbackProgress = Math.min(1, this.playbackProgress + deltaLen / Math.max(1, this._totalDrawLen));
-      this.onPlaybackUpdate?.({ playing: this.playing, progress: this.playbackProgress });
+      this.playbackProgress = Math.min(
+        1,
+        this.playbackProgress + deltaLen / Math.max(1, this._totalDrawLen)
+      );
+      this.callbacks.onPlaybackUpdate?.({ playing: this.playing, progress: this.playbackProgress });
       this.render();
       if (this.playbackProgress >= 1) {
         this.playing = false;
-        this.onPlaybackUpdate?.({ playing: false, progress: 1 });
+        this.callbacks.onPlaybackUpdate?.({ playing: false, progress: 1 });
         return;
       }
       this._rafId = requestAnimationFrame(step);
     };
     this._rafId = requestAnimationFrame(step);
-    this.onPlaybackUpdate?.({ playing: true, progress: this.playbackProgress });
+    this.callbacks.onPlaybackUpdate?.({ playing: true, progress: this.playbackProgress });
   }
 
   pausePlayback() {
@@ -256,13 +510,13 @@ export class CanvasPreview {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
-    this.onPlaybackUpdate?.({ playing: false, progress: this.playbackProgress });
+    this.callbacks.onPlaybackUpdate?.({ playing: false, progress: this.playbackProgress });
   }
 
   stopPlayback() {
     this.pausePlayback();
     this.playbackProgress = 1;
-    this.onPlaybackUpdate?.({ playing: false, progress: 1 });
+    this.callbacks.onPlaybackUpdate?.({ playing: false, progress: 1 });
     this.render();
   }
 
@@ -275,8 +529,6 @@ export class CanvasPreview {
     this.playbackSpeed = Math.max(1, Math.min(20, Number(speed || 4)));
   }
 
-  // ---- 渲染 ----
-
   render() {
     const ctx = this.ctx;
     if (!ctx) return;
@@ -288,11 +540,9 @@ export class CanvasPreview {
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // 1. 背景工作台
     ctx.fillStyle = isDark ? '#0f141c' : '#e8edf3';
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // 细腻工作台网格点
     this._drawWorkbenchGrid(ctx, cssW, cssH, isDark);
 
     if (this.page) {
@@ -302,7 +552,7 @@ export class CanvasPreview {
       const pw = p.widthMm * this.scale;
       const ph = p.heightMm * this.scale;
 
-      // 2. 纸张阴影与纸面
+      // 纸张投影与白底
       ctx.save();
       ctx.shadowColor = isDark ? 'rgba(0,0,0,0.55)' : 'rgba(15, 23, 42, 0.16)';
       ctx.shadowBlur = 22;
@@ -311,34 +561,136 @@ export class CanvasPreview {
       ctx.fillRect(sx, sy, pw, ph);
       ctx.restore();
 
+      // 页面背景模板图（仅渲染对齐用，绝不输出 G-code）
+      if (this.bgImage && this.bgConfig?.visible !== false) {
+        this._drawBackgroundImage(ctx, sx, sy, pw, ph);
+      }
+
       ctx.strokeStyle = isDark ? '#2d3a4d' : '#cbd5e1';
       ctx.lineWidth = 1;
       ctx.strokeRect(sx, sy, pw, ph);
 
-      // 3. 模板参考线与页边距
       this._drawGuides(ctx, p, sx, sy, isDark);
 
-      // 4. 空驶虚线路径
+      if (this._isFreeformActive() && this.showBoxFrames) {
+        this._drawFreeformBoxes(ctx, p.textBoxes, sx, sy, isDark);
+      }
+
       if (this.showTravel && p.strokes.length > 0) {
         this._drawTravelPaths(ctx, p.strokes, sx, sy, isDark);
       }
 
-      // 5. 正文笔画路径（支持进度回放）
       this._drawInkStrokes(ctx, p.strokes, sx, sy, isDark);
-
-      // 6. 原点标记 (0,0) 与机器方向
       this._drawOriginMarker(ctx, p, sx, sy);
 
-      // 7. 机器实时机头位置
       if (this.machineHead) {
         this._drawMachineHead(ctx, this.machineHead, sx, sy);
       }
     }
 
-    // 8. 顶部与左侧毫米标尺
     this._drawRulers(ctx, cssW, cssH, isDark);
-
     ctx.restore();
+  }
+
+  _drawBackgroundImage(ctx, sx, sy, pw, ph) {
+    const img = this.bgImage;
+    const cfg = this.bgConfig;
+    const s = this.scale;
+    const imgScale = Math.max(0.2, Number(cfg.scale || 1));
+    const offX = Number(cfg.offsetXMm || 0) * s;
+    const offY = Number(cfg.offsetYMm || 0) * s;
+
+    let drawW = pw * imgScale;
+    let drawH = ph * imgScale;
+    let dx = sx + offX + (pw - drawW) / 2;
+    let dy = sy + offY + (ph - drawH) / 2;
+
+    if (cfg.fitMode === 'contain' && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const ratio = Math.min(pw / img.naturalWidth, ph / img.naturalHeight) * imgScale;
+      drawW = img.naturalWidth * ratio;
+      drawH = img.naturalHeight * ratio;
+      dx = sx + offX + (pw - drawW) / 2;
+      dy = sy + offY + (ph - drawH) / 2;
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(sx, sy, pw, ph);
+    ctx.clip();
+    ctx.globalAlpha = Math.max(0.05, Math.min(1, Number(cfg.opacity ?? 0.55)));
+    ctx.drawImage(img, dx, dy, drawW, drawH);
+    ctx.restore();
+  }
+
+  _drawFreeformBoxes(ctx, boxes, sx, sy, isDark) {
+    const s = this.scale;
+    const showGuides = this.page?.guides?.showGuides !== false;
+
+    for (const box of boxes) {
+      if (box.visible === false) continue;
+      const isSelected = box.id === this.selectedBoxId;
+      if (!showGuides && !isSelected) continue;
+
+      const bx = sx + box.xMm * s;
+      const by = sy + box.yMm * s;
+      const bw = box.widthMm * s;
+      const bh = box.heightMm * s;
+
+      ctx.save();
+      if (isSelected) {
+        ctx.fillStyle = isDark ? 'rgba(59, 130, 246, 0.12)' : 'rgba(37, 99, 235, 0.08)';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(bx, by, bw, bh);
+
+        // 顶部标签气泡
+        const tag = `${box.name || '文本框'}${box.locked ? ' 🔒' : ''}`;
+        ctx.font = '600 10.5px sans-serif';
+        const tw = ctx.measureText(tag).width + 10;
+        ctx.fillStyle = '#2563eb';
+        ctx.fillRect(bx, Math.max(24, by - 17), tw, 16);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(tag, bx + 5, Math.max(35, by - 5));
+
+        // 拖拽中显示精确 mm 坐标气泡
+        if (this._interaction && this._interaction.boxId === box.id) {
+          const info = `X:${box.xMm.toFixed(1)}  Y:${box.yMm.toFixed(1)}  W:${box.widthMm.toFixed(1)}  H:${box.heightMm.toFixed(1)} mm`;
+          ctx.font = '600 10px ui-monospace, monospace';
+          const iw = ctx.measureText(info).width + 10;
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(bx, by + bh + 4, iw, 16);
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(info, bx + 5, by + bh + 15);
+        }
+
+        // 未锁定时绘制 E / S / SE 三个缩放手柄
+        if (!box.locked) {
+          const handles = [
+            [bx + bw, by + bh / 2],
+            [bx + bw / 2, by + bh],
+            [bx + bw, by + bh],
+          ];
+          for (const [hx, hy] of handles) {
+            ctx.fillStyle = '#ffffff';
+            ctx.strokeStyle = '#2563eb';
+            ctx.lineWidth = 1.6;
+            ctx.fillRect(hx - 4, hy - 4, 8, 8);
+            ctx.strokeRect(hx - 4, hy - 4, 8, 8);
+          }
+        }
+      } else {
+        ctx.strokeStyle = isDark ? 'rgba(96, 165, 250, 0.42)' : 'rgba(37, 99, 235, 0.38)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.setLineDash([]);
+        ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(71, 85, 105, 0.72)';
+        ctx.font = '10px sans-serif';
+        ctx.fillText(box.name || '', bx + 3, by + 11);
+      }
+      ctx.restore();
+    }
   }
 
   _drawWorkbenchGrid(ctx, w, h, isDark) {
@@ -363,7 +715,7 @@ export class CanvasPreview {
 
   _drawGuides(ctx, page, sx, sy, isDark) {
     const g = page.guides;
-    if (!g) return;
+    if (!g || g.type === 'freeform') return;
     const s = this.scale;
 
     if (g.type === 'composition') {
@@ -383,7 +735,6 @@ export class CanvasPreview {
     }
 
     if (g.showGuides) {
-      // 页边距虚线框
       ctx.save();
       ctx.strokeStyle = isDark ? 'rgba(148,163,184,0.22)' : 'rgba(100,116,139,0.22)';
       ctx.setLineDash([4, 4]);
@@ -396,7 +747,6 @@ export class CanvasPreview {
       );
       ctx.restore();
 
-      // 横线笔记参考线
       if (g.ruledLinesY && g.ruledLinesY.length > 0) {
         ctx.strokeStyle = isDark ? 'rgba(96, 165, 250, 0.24)' : 'rgba(59, 130, 246, 0.26)';
         ctx.lineWidth = 1;
@@ -438,7 +788,6 @@ export class CanvasPreview {
     const s = this.scale;
     const strokeWidth = Math.max(1.1, Math.min(3.2, s * 0.42));
 
-    // 若非回放中且进度为 1，整批绘制性能极快
     if (this.playbackProgress >= 0.999) {
       ctx.strokeStyle = isDark ? '#e2e8f0' : '#0f172a';
       ctx.lineWidth = strokeWidth;
@@ -457,7 +806,6 @@ export class CanvasPreview {
       return;
     }
 
-    // 回放模式：先淡色画全部底稿，再亮色画已写部分 + 动画笔尖
     ctx.strokeStyle = isDark ? 'rgba(226,232,240,0.16)' : 'rgba(15,23,42,0.14)';
     ctx.lineWidth = strokeWidth;
     ctx.lineCap = 'round';
@@ -564,7 +912,6 @@ export class CanvasPreview {
     ctx.lineTo(RULER_SIZE, h);
     ctx.stroke();
 
-    // 选择合适的毫米主刻度步长
     const candidates = [5, 10, 20, 50, 100];
     const majorMm = candidates.find((c) => c * this.scale >= 44) || 100;
     const minorMm = majorMm / 5;
@@ -573,7 +920,6 @@ export class CanvasPreview {
     ctx.fillStyle = textCol;
     ctx.strokeStyle = textCol;
 
-    // 水平标尺
     const startMmX = Math.floor((RULER_SIZE - this.panX) / this.scale / minorMm) * minorMm;
     const endMmX = Math.ceil((w - this.panX) / this.scale);
     ctx.beginPath();
@@ -589,7 +935,6 @@ export class CanvasPreview {
     }
     ctx.stroke();
 
-    // 垂直标尺
     const startMmY = Math.floor((RULER_SIZE - this.panY) / this.scale / minorMm) * minorMm;
     const endMmY = Math.ceil((h - this.panY) / this.scale);
     ctx.beginPath();
@@ -609,7 +954,6 @@ export class CanvasPreview {
     }
     ctx.stroke();
 
-    // 左上角 mm 角标
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, RULER_SIZE, RULER_SIZE);
     ctx.strokeStyle = border;
