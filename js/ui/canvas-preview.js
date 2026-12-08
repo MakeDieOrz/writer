@@ -47,6 +47,8 @@ export class CanvasPreview {
     // 指针拖拽状态
     this._interaction = null; // { mode: 'pan'|'move-box'|'resize-e'|'resize-s'|'resize-se', ... }
     this._spaceDown = false;
+    this._snapLines = [];
+    this._dropGhost = null;
 
     this._bindEvents();
     this._observeResize();
@@ -171,16 +173,20 @@ export class CanvasPreview {
       if (!box) return;
 
       if (it.mode === 'move-box') {
-        const dx = Math.round((mmX - it.startMmX) * 10) / 10;
-        const dy = Math.round((mmY - it.startMmY) * 10) / 10;
-        const stepDx = dx - it.lastDeltaX;
-        const stepDy = dy - it.lastDeltaY;
-        it.lastDeltaX = dx;
-        it.lastDeltaY = dy;
-        box.xMm = Math.round((it.origX + dx) * 10) / 10;
-        box.yMm = Math.round((it.origY + dy) * 10) / 10;
-        it.curX = box.xMm;
-        it.curY = box.yMm;
+        let targetX = Math.round((it.origX + (mmX - it.startMmX)) * 10) / 10;
+        let targetY = Math.round((it.origY + (mmY - it.startMmY)) * 10) / 10;
+
+        const snap = !e.altKey ? this._computeSnap(box.id, targetX, targetY, box.widthMm, box.heightMm) : { x: targetX, y: targetY, lines: [] };
+        targetX = snap.x;
+        targetY = snap.y;
+        this._snapLines = snap.lines;
+
+        const stepDx = targetX - it.curX;
+        const stepDy = targetY - it.curY;
+        box.xMm = targetX;
+        box.yMm = targetY;
+        it.curX = targetX;
+        it.curY = targetY;
 
         // 实时平移同 boxId 笔画实现 60fps 跟手拖动
         if ((stepDx !== 0 || stepDy !== 0) && this.page?.strokes) {
@@ -220,6 +226,7 @@ export class CanvasPreview {
       if (!this._interaction) return;
       const it = this._interaction;
       this._interaction = null;
+      this._snapLines = [];
       this.canvas.style.cursor = 'grab';
       try {
         this.canvas.releasePointerCapture(e.pointerId);
@@ -249,23 +256,126 @@ export class CanvasPreview {
       }
     });
 
-    // 支持将底图直接拖放到画布上
+    // 支持组件拖放到画布 + SVG / 底图拖放到画布
     this.canvas.addEventListener('dragover', (e) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
+      const types = Array.from(e.dataTransfer?.types || []);
+      if (types.includes('application/x-grbl-component') || types.includes('Files')) {
         e.preventDefault();
+        if (types.includes('application/x-grbl-component')) {
+          const rect = this.canvas.getBoundingClientRect();
+          const mmX = (e.clientX - rect.left - this.panX) / this.scale;
+          const mmY = (e.clientY - rect.top - this.panY) / this.scale;
+          this._dropGhost = { xMm: mmX, yMm: mmY };
+          this.render();
+        }
+      }
+    });
+    this.canvas.addEventListener('dragleave', () => {
+      if (this._dropGhost) {
+        this._dropGhost = null;
+        this.render();
       }
     });
     this.canvas.addEventListener('drop', (e) => {
+      this._dropGhost = null;
+      const rect = this.canvas.getBoundingClientRect();
+      const mmX = (e.clientX - rect.left - this.panX) / this.scale;
+      const mmY = (e.clientY - rect.top - this.panY) / this.scale;
+
+      const compKind = e.dataTransfer?.getData('application/x-grbl-component');
+      if (compKind) {
+        e.preventDefault();
+        this.callbacks.onDropComponent?.(compKind, mmX, mmY);
+        this.render();
+        return;
+      }
+
       const file = e.dataTransfer?.files?.[0];
-      if (file && file.type.startsWith('image/')) {
+      if (!file) {
+        this.render();
+        return;
+      }
+      if (/\.svg$/i.test(file.name) || file.type === 'image/svg+xml') {
+        e.preventDefault();
+        this.callbacks.onDropSvgFile?.(file, mmX, mmY);
+      } else if (file.type.startsWith('image/')) {
         e.preventDefault();
         this.callbacks.onDropImage?.(file);
       }
+      this.render();
     });
   }
 
+  _computeSnap(dragBoxId, xMm, yMm, wMm, hMm) {
+    const TH = 1.8;
+    let bestDx = null;
+    let bestDy = null;
+    let snapXLine = null;
+    let snapYLine = null;
+
+    const xTargets = [];
+    const yTargets = [];
+    if (this.page) {
+      xTargets.push(this.page.widthMm / 2, 18, this.page.widthMm - 18);
+      yTargets.push(this.page.heightMm / 2, 24, this.page.heightMm - 24);
+    }
+    for (const b of this.page?.textBoxes || []) {
+      if (b.id === dragBoxId || b.visible === false) continue;
+      xTargets.push(b.xMm, b.xMm + b.widthMm / 2, b.xMm + b.widthMm);
+      yTargets.push(b.yMm, b.yMm + b.heightMm / 2, b.yMm + b.heightMm);
+    }
+
+    const myXs = [xMm, xMm + wMm / 2, xMm + wMm];
+    for (const tx of xTargets) {
+      for (const mx of myXs) {
+        const d = tx - mx;
+        if (Math.abs(d) <= TH && (bestDx === null || Math.abs(d) < Math.abs(bestDx))) {
+          bestDx = d;
+          snapXLine = { type: 'v', mm: tx };
+        }
+      }
+    }
+
+    const myYs = [yMm, yMm + hMm / 2, yMm + hMm];
+    for (const ty of yTargets) {
+      for (const my of myYs) {
+        const d = ty - my;
+        if (Math.abs(d) <= TH && (bestDy === null || Math.abs(d) < Math.abs(bestDy))) {
+          bestDy = d;
+          snapYLine = { type: 'h', mm: ty };
+        }
+      }
+    }
+
+    const lines = [];
+    if (snapXLine) lines.push(snapXLine);
+    if (snapYLine) lines.push(snapYLine);
+    return {
+      x: Math.round((xMm + (bestDx ?? 0)) * 10) / 10,
+      y: Math.round((yMm + (bestDy ?? 0)) * 10) / 10,
+      lines,
+    };
+  }
+
   _isFreeformActive() {
-    return this.page?.guides?.type === 'freeform' && Array.isArray(this.page.textBoxes);
+    return Array.isArray(this.page?.textBoxes);
+  }
+
+  setShowBoxFrames(flag) {
+    this.showBoxFrames = Boolean(flag);
+    this.render();
+  }
+
+  getBoxScreenRect(boxId) {
+    const box = this._findBox(boxId);
+    if (!box) return { visible: false, left: 0, top: 0, width: 0, height: 0 };
+    return {
+      visible: true,
+      left: this.panX + box.xMm * this.scale,
+      top: this.panY + box.yMm * this.scale,
+      width: box.widthMm * this.scale,
+      height: box.heightMm * this.scale,
+    };
   }
 
   _findBox(id) {
@@ -572,8 +682,42 @@ export class CanvasPreview {
 
       this._drawGuides(ctx, p, sx, sy, isDark);
 
-      if (this._isFreeformActive() && this.showBoxFrames) {
+      if (this._isFreeformActive()) {
         this._drawFreeformBoxes(ctx, p.textBoxes, sx, sy, isDark);
+      }
+
+      if (this._snapLines.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = '#ec4899';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        for (const ln of this._snapLines) {
+          if (ln.type === 'v') {
+            const x = sx + ln.mm * this.scale;
+            ctx.moveTo(x, sy - 14);
+            ctx.lineTo(x, sy + ph + 14);
+          } else {
+            const y = sy + ln.mm * this.scale;
+            ctx.moveTo(sx - 14, y);
+            ctx.lineTo(sx + pw + 14, y);
+          }
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (this._dropGhost) {
+        const gx = sx + (this._dropGhost.xMm - 28) * this.scale;
+        const gy = sy + (this._dropGhost.yMm - 8) * this.scale;
+        ctx.save();
+        ctx.strokeStyle = '#2563eb';
+        ctx.fillStyle = 'rgba(37, 99, 235, 0.12)';
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(gx, gy, 56 * this.scale, 16 * this.scale);
+        ctx.strokeRect(gx, gy, 56 * this.scale, 16 * this.scale);
+        ctx.restore();
       }
 
       if (this.showTravel && p.strokes.length > 0) {
@@ -590,6 +734,7 @@ export class CanvasPreview {
 
     this._drawRulers(ctx, cssW, cssH, isDark);
     ctx.restore();
+    this.callbacks.onViewportChange?.();
   }
 
   _drawBackgroundImage(ctx, sx, sy, pw, ph) {
@@ -624,12 +769,25 @@ export class CanvasPreview {
 
   _drawFreeformBoxes(ctx, boxes, sx, sy, isDark) {
     const s = this.scale;
-    const showGuides = this.page?.guides?.showGuides !== false;
 
     for (const box of boxes) {
       if (box.visible === false) continue;
       const isSelected = box.id === this.selectedBoxId;
-      if (!showGuides && !isSelected) continue;
+      if (!this.showBoxFrames && !isSelected) continue;
+
+      const isSig = box.kind === 'signature';
+      const isSvg = box.kind === 'svg';
+      const accent = isSig ? '#059669' : isSvg ? '#7c3aed' : '#2563eb';
+      const softFill = isSig
+        ? isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.08)'
+        : isSvg
+          ? isDark ? 'rgba(139, 92, 246, 0.14)' : 'rgba(124, 58, 237, 0.08)'
+          : isDark ? 'rgba(59, 130, 246, 0.12)' : 'rgba(37, 99, 235, 0.07)';
+      const dashCol = isSig
+        ? isDark ? 'rgba(52, 211, 153, 0.5)' : 'rgba(5, 150, 105, 0.45)'
+        : isSvg
+          ? isDark ? 'rgba(167, 139, 250, 0.5)' : 'rgba(124, 58, 237, 0.42)'
+          : isDark ? 'rgba(96, 165, 250, 0.4)' : 'rgba(37, 99, 235, 0.34)';
 
       const bx = sx + box.xMm * s;
       const by = sy + box.yMm * s;
@@ -638,22 +796,21 @@ export class CanvasPreview {
 
       ctx.save();
       if (isSelected) {
-        ctx.fillStyle = isDark ? 'rgba(59, 130, 246, 0.12)' : 'rgba(37, 99, 235, 0.08)';
+        ctx.fillStyle = softFill;
         ctx.fillRect(bx, by, bw, bh);
-        ctx.strokeStyle = '#2563eb';
+        ctx.strokeStyle = accent;
         ctx.lineWidth = 1.8;
         ctx.strokeRect(bx, by, bw, bh);
 
-        // 顶部标签气泡
-        const tag = `${box.locked ? '🔒 ' : ''}${box.name || '文本框'}${box.resolvedFontLabel ? ' · ' + box.resolvedFontLabel : ''}`;
+        const iconPrefix = isSig ? '✍️ ' : isSvg ? '🖼️ ' : '';
+        const tag = `${box.locked ? '🔒 ' : ''}${iconPrefix}${box.name || '组件'}${box.resolvedFontLabel ? ' · ' + box.resolvedFontLabel : ''}`;
         ctx.font = '600 10.5px sans-serif';
         const tw = ctx.measureText(tag).width + 10;
-        ctx.fillStyle = '#2563eb';
+        ctx.fillStyle = accent;
         ctx.fillRect(bx, Math.max(24, by - 17), tw, 16);
         ctx.fillStyle = '#ffffff';
         ctx.fillText(tag, bx + 5, Math.max(35, by - 5));
 
-        // 拖拽中显示精确 mm 坐标气泡
         if (this._interaction && this._interaction.boxId === box.id) {
           const info = `X:${box.xMm.toFixed(1)}  Y:${box.yMm.toFixed(1)}  W:${box.widthMm.toFixed(1)}  H:${box.heightMm.toFixed(1)} mm`;
           ctx.font = '600 10px ui-monospace, monospace';
@@ -664,7 +821,6 @@ export class CanvasPreview {
           ctx.fillText(info, bx + 5, by + bh + 15);
         }
 
-        // 未锁定时绘制 E / S / SE 三个缩放手柄
         if (!box.locked) {
           const handles = [
             [bx + bw, by + bh / 2],
@@ -673,21 +829,25 @@ export class CanvasPreview {
           ];
           for (const [hx, hy] of handles) {
             ctx.fillStyle = '#ffffff';
-            ctx.strokeStyle = '#2563eb';
+            ctx.strokeStyle = accent;
             ctx.lineWidth = 1.6;
             ctx.fillRect(hx - 4, hy - 4, 8, 8);
             ctx.strokeRect(hx - 4, hy - 4, 8, 8);
           }
         }
       } else {
-        ctx.strokeStyle = isDark ? 'rgba(96, 165, 250, 0.42)' : 'rgba(37, 99, 235, 0.38)';
+        ctx.strokeStyle = dashCol;
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 3]);
         ctx.strokeRect(bx, by, bw, bh);
         ctx.setLineDash([]);
         ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(71, 85, 105, 0.72)';
         ctx.font = '10px sans-serif';
-        const subTag = box.resolvedFontLabel && bw > 105 ? `${box.name || ''} · ${box.resolvedFontLabel}` : box.name || '';
+        const iconPrefix = isSig ? '✍️' : isSvg ? '🖼️' : '';
+        const subTag =
+          box.resolvedFontLabel && bw > 105
+            ? `${iconPrefix}${box.name || ''} · ${box.resolvedFontLabel}`
+            : `${iconPrefix}${box.name || ''}`;
         ctx.fillText(subTag, bx + 2, Math.max(32, by - 3));
       }
       ctx.restore();
@@ -716,7 +876,7 @@ export class CanvasPreview {
 
   _drawGuides(ctx, page, sx, sy, isDark) {
     const g = page.guides;
-    if (!g || g.type === 'freeform') return;
+    if (!g || g.type === 'freeform' || g.type === 'none' || !g.showGuides) return;
     const s = this.scale;
 
     if (g.type === 'composition') {

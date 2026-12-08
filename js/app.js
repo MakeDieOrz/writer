@@ -11,12 +11,21 @@ import {
 import { FontEngine } from './fonts/engine.js';
 import { FontLibrary } from './fonts/font-library.js';
 import { parseSvgToStrokes } from './fonts/custom-font.js';
-import { createA4MultiSignDemoBoxes, createReceiptDemoBoxes, numberToChineseRmb } from './layout/templates.js';
+import {
+  createA4MultiSignDemoBoxes,
+  createComponentTemplate,
+  createCompositionPageBox,
+  createFullPageTextBox,
+  createReceiptDemoBoxes,
+  numberToChineseRmb,
+  resolvePaperDimensions,
+} from './layout/templates.js';
 import { resolveBoxFontBinding, typesetDocument } from './layout/typesetter.js';
 import { CanvasPreview } from './ui/canvas-preview.js';
 import {
   DEFAULT_SIGNER_BINDINGS,
   DEVICE_PRESETS,
+  SAMPLE_TEXT,
   applyDirectionPreset,
   clearBackgroundImage,
   exportReceiptTemplateJson,
@@ -32,6 +41,7 @@ import {
   Esp32DialogController,
   FirmwareDialogController,
   GcodeDialogController,
+  enableLightDismiss,
 } from './ui/settings-dialog.js';
 import { FontStudioDialog } from './ui/font-studio.js';
 import { GlyphRecorderDialog } from './ui/glyph-recorder.js';
@@ -48,15 +58,24 @@ const fontEngine = new FontEngine(fontLibrary);
 
 let pages = [];
 let activePageIndex = 0;
-let svgData = null;
 let importedGcodePage = null;
 let penIsDownTest = false;
 let currentGcodeResult = { lines: [], text: '', stats: {} };
 
-// 当前选中的自由文本框 ID & 背景底图 DataURL/Image 对象
-let selectedBoxId = state.textBoxes?.[0]?.id || null;
+let selectedBoxId = null;
+let inlineEditingBoxId = null;
+let pendingSvgDropCoords = null;
 let bgDataUrl = null;
 let bgImageEl = null;
+
+// Undo history stack (stores JSON snapshots before mutations)
+const undoStack = [];
+let lastCommittedSnapshot = JSON.stringify({
+  elements: state.elements,
+  paperPreset: state.layout.paperPreset,
+  landscape: state.layout.landscape,
+  pageGuideStyle: state.layout.pageGuideStyle,
+});
 
 const $ = (id) => document.getElementById(id);
 
@@ -82,38 +101,110 @@ function appendLog(dir, text) {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
+function currentSnapshotStr() {
+  return JSON.stringify({
+    elements: state.elements,
+    paperPreset: state.layout.paperPreset,
+    landscape: state.layout.landscape,
+    pageGuideStyle: state.layout.pageGuideStyle,
+  });
+}
+
+function commitSnapshot() {
+  const next = currentSnapshotStr();
+  if (next !== lastCommittedSnapshot) {
+    undoStack.push(lastCommittedSnapshot);
+    if (undoStack.length > 30) undoStack.shift();
+    lastCommittedSnapshot = next;
+    $('undo-btn').disabled = undoStack.length === 0;
+  }
+}
+
+function performUndo() {
+  if (undoStack.length === 0) return;
+  closeInlineEditor();
+  const prevStr = undoStack.pop();
+  const prev = JSON.parse(prevStr);
+  state.elements = prev.elements || [];
+  state.layout.paperPreset = prev.paperPreset || 'A4';
+  state.layout.landscape = Boolean(prev.landscape);
+  state.layout.pageGuideStyle = prev.pageGuideStyle || 'ruled';
+  lastCommittedSnapshot = prevStr;
+  $('undo-btn').disabled = undoStack.length === 0;
+  if (selectedBoxId && !state.elements.some((e) => e.id === selectedBoxId)) {
+    selectedBoxId = null;
+  }
+  syncControlsFromState();
+  preview._needsInitialFit = true;
+  rebuildDocument({ resetPlayback: false });
+  showToast('已撤销上一步操作', 'info');
+}
+
+function findSelectedBox() {
+  return (state.elements || []).find((b) => b.id === selectedBoxId) || null;
+}
+
+function switchRightTab(tabName) {
+  document.querySelectorAll('[data-right-tab]').forEach((b) =>
+    b.classList.toggle('active', b.dataset.rightTab === tabName)
+  );
+  document.querySelectorAll('[data-right-panel]').forEach((p) =>
+    p.classList.toggle('hidden', p.dataset.rightPanel !== tabName)
+  );
+}
+
+// ---- Canvas Preview 实例 ----
 const preview = new CanvasPreview($('preview-canvas'), {
   onPlaybackUpdate: ({ playing, progress }) => {
     $('playback-slider').value = String(progress);
     $('play-preview-btn').textContent = playing ? '⏸ 暂停' : '▶ 回放';
   },
   onSelectBox: (boxId) => {
+    if (inlineEditingBoxId && inlineEditingBoxId !== boxId) {
+      closeInlineEditor();
+    }
     selectedBoxId = boxId;
-    renderTextboxList();
-    syncSelectedBoxInspector();
+    if (boxId) {
+      switchRightTab('inspector');
+    }
+    syncRightInspector();
+    updateFloatBarPosition();
   },
   onBoxTransform: (boxId, patch, commit) => {
-    const box = state.textBoxes.find((b) => b.id === boxId);
+    const box = state.elements.find((b) => b.id === boxId);
     if (!box) return;
     Object.assign(box, patch);
     if (selectedBoxId === boxId) {
-      syncSelectedBoxInspectorValuesOnly(box);
+      syncElementGeometryInputsOnly(box);
+      updateFloatBarPosition();
     }
     if (commit) {
+      commitSnapshot();
       rebuildDocument();
     }
   },
   onEditBox: (boxId) => {
     selectedBoxId = boxId;
-    renderTextboxList();
-    syncSelectedBoxInspector();
-    // 切换左侧到排版标签页并聚焦文本编辑框
-    switchLeftTab('typeset');
-    $('box-text')?.focus();
-    $('box-text')?.select();
+    syncRightInspector();
+    openInlineEditor(boxId);
+  },
+  onDropComponent: (kind, mmX, mmY) => {
+    if (kind === 'svg') {
+      pendingSvgDropCoords = { mmX, mmY };
+      $('import-svg-input').click();
+      return;
+    }
+    addComponentAt(kind, mmX, mmY);
+  },
+  onDropSvgFile: async (file, mmX, mmY) => {
+    await importSvgFileAsElement(file, mmX, mmY);
   },
   onDropImage: (file) => {
     loadBackgroundFile(file);
+  },
+  onViewportChange: () => {
+    updateFloatBarPosition();
+    updateInlineEditorPosition();
   },
 });
 
@@ -148,10 +239,12 @@ const recorderDialog = new GlyphRecorderDialog(
           skewDeg: 0,
           sizeScale: 1.0,
           tpsStrength: 0.3,
+          offsetXMm: 0,
+          offsetYMm: 0,
         });
       }
       refreshAllFontSelects();
-      syncSelectedBoxInspector();
+      syncRightInspector();
       rebuildDocument();
     },
     onSignatureDeleted: (name) => {
@@ -160,7 +253,7 @@ const recorderDialog = new GlyphRecorderDialog(
         existing.useSignature = false;
       }
       refreshAllFontSelects();
-      syncSelectedBoxInspector();
+      syncRightInspector();
       rebuildDocument();
     },
   },
@@ -170,10 +263,7 @@ const recorderDialog = new GlyphRecorderDialog(
 const fontStudioDialog = new FontStudioDialog($('font-studio-dialog'), fontLibrary, {
   onToast: showToast,
   getDefaultFontId: () => state.layout.defaultFontId || 'medians:hanzi',
-  getSelectedBox: () =>
-    state.layout.templateType === 'freeform'
-      ? (state.textBoxes || []).find((b) => b.id === selectedBoxId) || null
-      : null,
+  getSelectedBox: () => findSelectedBox(),
   onSetDefaultFont: (fontId) => {
     state.layout.defaultFontId = fontId;
     refreshAllFontSelects();
@@ -182,13 +272,14 @@ const fontStudioDialog = new FontStudioDialog($('font-studio-dialog'), fontLibra
     showToast(`已将「${f?.name || fontId}」设为全局默认字体`, 'success');
   },
   onApplyToSelectedBox: (fontId) => {
-    const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
+    const box = findSelectedBox();
     if (!box) return;
     box.fontId = fontId;
-    syncSelectedBoxInspector();
+    commitSnapshot();
+    syncRightInspector();
     rebuildDocument();
     const f = fontLibrary.getFontById(fontId);
-    showToast(`已为「${box.name || '选中框'}」绑定字体：${f?.name || fontId}`, 'success');
+    showToast(`已为「${box.name || '选中组件'}」绑定字体：${f?.name || fontId}`, 'success');
   },
   onLibraryChanged: () => {
     refreshAllFontSelects();
@@ -196,7 +287,11 @@ const fontStudioDialog = new FontStudioDialog($('font-studio-dialog'), fontLibra
   },
 });
 
-// ---- 字库下拉填充与签字人 KV 管理 ----
+const kvStudioDialog = $('kv-studio-dialog');
+enableLightDismiss(kvStudioDialog);
+$('kv-close-btn').addEventListener('click', () => kvStudioDialog.close());
+
+// ---- 字库下拉与 KV 渲染 ----
 function populateFontSelectElement(sel, { includeAuto = false, includeSignatures = false } = {}) {
   if (!sel) return;
   const prev = sel.value;
@@ -205,7 +300,7 @@ function populateFontSelectElement(sel, { includeAuto = false, includeSignatures
   if (includeAuto) {
     const opt = document.createElement('option');
     opt.value = 'auto';
-    opt.textContent = '自动（按签字人 KV / 全局默认）';
+    opt.textContent = '自动（KV 签名映射 / 全局默认）';
     sel.appendChild(opt);
   }
 
@@ -255,13 +350,11 @@ function refreshAllFontSelects() {
 
   populateFontSelectElement($('kv-add-font'), { includeAuto: false, includeSignatures: true });
   populateFontSelectElement($('box-font-id'), { includeAuto: true, includeSignatures: true });
-
-  const defFont = fontLibrary.getFontById(state.layout.defaultFontId || 'medians:hanzi');
-  $('val-default-font-name').textContent = defFont?.name || '规范汉字中线';
+  populateFontSelectElement($('float-font-select'), { includeAuto: true, includeSignatures: true });
 
   const st = fontLibrary.getStats();
-  const sigCnt = fontEngine.personalSignatures.size;
-  $('font-pool-summary').textContent = `共 ${st.total} 款字体（本地 ${st.localCount} / GitHub ${st.githubCount}）· 已录连笔签名 ${sigCnt} 人`;
+  $('font-count-badge').textContent = String(st.total);
+  $('kv-count-badge').textContent = String((state.signerBindings || []).length);
 
   renderSignerKvList();
 }
@@ -272,6 +365,7 @@ function renderSignerKvList() {
   listEl.innerHTML = '';
 
   const bindings = state.signerBindings || [];
+  $('kv-count-badge').textContent = String(bindings.length);
   if (bindings.length === 0) {
     listEl.innerHTML = '<div class="muted-cell">暂无签字人绑定规则，请在上方添加姓名与字体</div>';
     return;
@@ -291,16 +385,17 @@ function renderSignerKvList() {
     keyInput.placeholder = '姓名';
     keyInput.addEventListener('input', () => {
       rule.key = keyInput.value.trim();
-      syncSelectedBoxInspector();
+      syncRightInspector();
       scheduleRebuild(120);
     });
 
     const fontSel = document.createElement('select');
     fontSel.className = 'kv-font-select';
     populateFontSelectElement(fontSel, { includeAuto: false, includeSignatures: true });
-    const ruleVal = rule.useSignature && fontEngine.hasSignature(rule.key)
-      ? `sig:${rule.key}`
-      : rule.fontId || 'web:hongleixingshu';
+    const ruleVal =
+      rule.useSignature && fontEngine.hasSignature(rule.key)
+        ? `sig:${rule.key}`
+        : rule.fontId || 'web:hongleixingshu';
     if (Array.from(fontSel.options).some((o) => o.value === ruleVal)) {
       fontSel.value = ruleVal;
     }
@@ -312,7 +407,7 @@ function renderSignerKvList() {
         rule.useSignature = false;
         rule.fontId = val;
       }
-      syncSelectedBoxInspector();
+      syncRightInspector();
       rebuildDocument();
     });
 
@@ -324,7 +419,7 @@ function renderSignerKvList() {
     delBtn.addEventListener('click', () => {
       state.signerBindings = state.signerBindings.filter((b) => b.id !== rule.id);
       renderSignerKvList();
-      syncSelectedBoxInspector();
+      syncRightInspector();
       rebuildDocument();
     });
 
@@ -363,6 +458,8 @@ function renderSignerKvList() {
       makeMiniNum('倾角°', rule.skewDeg ?? 0, 0.5, -20, 20, (v) => (rule.skewDeg = v)),
       makeMiniNum('倍率', rule.sizeScale ?? 1, 0.05, 0.5, 2, (v) => (rule.sizeScale = Math.max(0.4, v))),
       makeMiniNum('TPS', rule.tpsStrength ?? 0.35, 0.05, 0, 1, (v) => (rule.tpsStrength = Math.max(0, v))),
+      makeMiniNum('X偏', rule.offsetXMm ?? 0, 0.5, -20, 20, (v) => (rule.offsetXMm = v)),
+      makeMiniNum('Y偏', rule.offsetYMm ?? 0, 0.5, -20, 20, (v) => (rule.offsetYMm = v)),
       sigBtn
     );
 
@@ -373,6 +470,347 @@ function renderSignerKvList() {
 
 function updatePersonalGlyphCount() {
   $('personal-glyph-count').textContent = String(fontEngine.personalGlyphs.size);
+}
+
+// ---- 组件创建 / 复制 / 删除 ----
+function addComponentAt(kind, dropXMm = null, dropYMm = null, extra = {}) {
+  const { widthMm, heightMm } = resolvePaperDimensions(state.layout);
+  const probe = createComponentTemplate(kind, 0, 0, extra);
+  const offsetIdx = (state.elements || []).length % 6;
+  const rawX =
+    dropXMm !== null
+      ? dropXMm - probe.widthMm / 2
+      : Math.round((widthMm - probe.widthMm) / 2 + offsetIdx * 4);
+  const rawY =
+    dropYMm !== null
+      ? dropYMm - probe.heightMm / 2
+      : Math.round(heightMm * 0.65 - probe.heightMm / 2 + offsetIdx * 4);
+
+  const clampedX = Math.max(2, Math.min(widthMm - probe.widthMm - 2, rawX));
+  const clampedY = Math.max(2, Math.min(heightMm - probe.heightMm - 2, rawY));
+
+  const el = createComponentTemplate(kind, clampedX, clampedY, extra);
+  state.elements = [...(state.elements || []), el];
+  selectedBoxId = el.id;
+  commitSnapshot();
+  switchRightTab('inspector');
+  syncRightInspector();
+  rebuildDocument();
+  updateFloatBarPosition();
+  return el;
+}
+
+function duplicateBox(boxId) {
+  const src = (state.elements || []).find((b) => b.id === boxId);
+  if (!src) return;
+  const copy = {
+    ...structuredClone(src),
+    id: `el_copy_${Date.now().toString(36).slice(-4)}`,
+    name: `${src.name || '组件'} 副本`,
+    xMm: Math.round((src.xMm + 6) * 10) / 10,
+    yMm: Math.round((src.yMm + 6) * 10) / 10,
+    autoPaginate: false,
+  };
+  state.elements = [...state.elements, copy];
+  selectedBoxId = copy.id;
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument();
+  updateFloatBarPosition();
+}
+
+function deleteBox(boxId) {
+  if (!boxId) return;
+  if (inlineEditingBoxId === boxId) closeInlineEditor();
+  state.elements = (state.elements || []).filter((b) => b.id !== boxId);
+  selectedBoxId = null;
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument();
+  updateFloatBarPosition();
+}
+
+async function importSvgFileAsElement(file, dropXMm = null, dropYMm = null) {
+  try {
+    const txt = await file.text();
+    const parsed = parseSvgToStrokes(txt, 80);
+    const w = Math.max(8, parsed.widthMm);
+    const h = Math.max(8, parsed.heightMm);
+    const normStrokes = parsed.strokes.map((s) =>
+      s.points.map((p) => ({ x: p.x / w, y: p.y / h }))
+    );
+    const { widthMm, heightMm } = resolvePaperDimensions(state.layout);
+    const xMm = dropXMm !== null ? dropXMm : widthMm / 2;
+    const yMm = dropYMm !== null ? dropYMm : heightMm / 2;
+    addComponentAt('svg', xMm, yMm, {
+      name: file.name.replace(/\.svg$/i, ''),
+      widthMm: Math.round(w * 10) / 10,
+      heightMm: Math.round(h * 10) / 10,
+      svgStrokes: normStrokes,
+    });
+    showToast(`已插入 SVG 组件（${normStrokes.length} 条路径）`, 'success');
+  } catch (err) {
+    showToast(`SVG 解析失败：${err.message}`, 'error');
+  }
+}
+
+// ---- 双击就地 WYSIWYG 编辑 & 悬浮条位置同步 ----
+function openInlineEditor(boxId) {
+  const box = (state.elements || []).find((b) => b.id === boxId);
+  if (!box || box.locked || box.kind === 'svg') return;
+
+  inlineEditingBoxId = boxId;
+  const editor = $('canvas-inline-editor');
+  const ta = $('canvas-inline-textarea');
+  ta.value = box.text || '';
+  editor.classList.remove('hidden');
+  updateInlineEditorPosition();
+  updateFloatBarPosition();
+  ta.focus();
+  if (!box.wrap) ta.select();
+}
+
+function closeInlineEditor() {
+  if (!inlineEditingBoxId) return;
+  inlineEditingBoxId = null;
+  $('canvas-inline-editor').classList.add('hidden');
+  commitSnapshot();
+  updateFloatBarPosition();
+}
+
+function updateInlineEditorPosition() {
+  const editor = $('canvas-inline-editor');
+  if (!inlineEditingBoxId) {
+    editor.classList.add('hidden');
+    return;
+  }
+  const rect = preview.getBoxScreenRect(inlineEditingBoxId);
+  const wrap = $('canvas-wrap');
+  if (!rect.visible || !wrap) {
+    editor.classList.add('hidden');
+    return;
+  }
+  const w = Math.max(150, Math.min(wrap.clientWidth - 16, rect.width));
+  const h = Math.max(36, Math.min(wrap.clientHeight - 24, rect.height));
+  const left = Math.max(24, Math.min(wrap.clientWidth - w - 8, rect.left));
+  const top = Math.max(24, Math.min(wrap.clientHeight - h - 8, rect.top));
+
+  editor.style.left = `${left}px`;
+  editor.style.top = `${top}px`;
+  editor.style.width = `${w}px`;
+  editor.style.height = `${h}px`;
+}
+
+function updateFloatBarPosition() {
+  const bar = $('canvas-float-bar');
+  const box = findSelectedBox();
+  if (!box || importedGcodePage || inlineEditingBoxId) {
+    bar.classList.add('hidden');
+    return;
+  }
+  const rect = preview.getBoxScreenRect(box.id);
+  const wrap = $('canvas-wrap');
+  if (!rect.visible || !wrap) {
+    bar.classList.add('hidden');
+    return;
+  }
+
+  bar.classList.remove('hidden');
+  $('float-badge').textContent = box.kind === 'signature' ? '✍️' : box.kind === 'svg' ? '🖼️' : '📝';
+  $('float-font-select').classList.toggle('hidden', box.kind === 'svg');
+  $('float-size-dec').classList.toggle('hidden', box.kind === 'svg');
+  $('float-size-val').classList.toggle('hidden', box.kind === 'svg');
+  $('float-size-inc').classList.toggle('hidden', box.kind === 'svg');
+
+  if (box.kind !== 'svg') {
+    const val = box.fontId || 'auto';
+    $('float-font-select').value = Array.from($('float-font-select').options).some((o) => o.value === val)
+      ? val
+      : 'auto';
+    $('float-size-val').textContent = String(Number(box.fontSizeMm ?? 6).toFixed(1));
+  }
+  $('float-lock-btn').textContent = box.locked ? '🔓' : '🔒';
+
+  const barW = bar.offsetWidth || 280;
+  const left = Math.max(26, Math.min(wrap.clientWidth - barW - 8, rect.left));
+  const preferredTop = rect.top - 48;
+  const top = preferredTop >= 26 ? preferredTop : Math.min(wrap.clientHeight - 40, rect.top + rect.height + 8);
+  bar.style.left = `${left}px`;
+  bar.style.top = `${top}px`;
+}
+
+// ---- 右侧上下文属性检查器 ----
+function syncRightInspector() {
+  const box = findSelectedBox();
+  const elPanel = $('prop-element-panel');
+  const pagePanel = $('prop-page-panel');
+
+  if (!box) {
+    elPanel.classList.add('hidden');
+    pagePanel.classList.remove('hidden');
+    $('custom-paper-row').classList.toggle('hidden', $('paper-preset').value !== 'CUSTOM');
+    renderPageOutline();
+    return;
+  }
+
+  pagePanel.classList.add('hidden');
+  elPanel.classList.remove('hidden');
+
+  const kindBadge = $('prop-kind-badge');
+  kindBadge.className = 'kind-badge';
+  if (box.kind === 'signature') {
+    kindBadge.classList.add('is-signature');
+    kindBadge.textContent = '✍️ 签名组件';
+  } else if (box.kind === 'svg') {
+    kindBadge.classList.add('is-svg');
+    kindBadge.textContent = '🖼️ 矢量 SVG';
+  } else if (box.subkind === 'rmb') {
+    kindBadge.textContent = '💰 金额大写';
+  } else {
+    kindBadge.textContent = '📝 文本框';
+  }
+
+  $('box-name').value = box.name || '';
+  $('prop-sig-section').classList.toggle('hidden', box.kind !== 'signature');
+  $('prop-rmb-section').classList.toggle('hidden', box.subkind !== 'rmb');
+  $('prop-text-wrap').classList.toggle('hidden', box.kind === 'svg');
+  $('prop-font-section').classList.toggle('hidden', box.kind === 'svg');
+
+  if (box.kind === 'signature') {
+    renderQuickSignerChips(box);
+  }
+  if (box.subkind === 'rmb' && box.rmbAmount !== undefined) {
+    $('rmb-input').value = String(box.rmbAmount);
+  }
+
+  if (box.kind !== 'svg') {
+    $('box-text').value = box.text || '';
+    const boxFontSel = $('box-font-id');
+    const fVal = box.fontId || 'auto';
+    boxFontSel.value = Array.from(boxFontSel.options).some((o) => o.value === fVal) ? fVal : 'auto';
+    updateBoxResolvedHint(box);
+
+    $('box-fontsize').value = String(box.fontSizeMm ?? 6);
+    $('box-spacing').value = String(box.charSpacingMm ?? 0.5);
+    $('box-lineheight').value = String(box.lineHeightMm ?? 8);
+    $('box-align').value = box.align || 'left';
+    $('box-skew').value = String(box.skewDeg ?? 0);
+    $('box-tps').value =
+      box.tpsStrength !== null && box.tpsStrength !== undefined ? String(box.tpsStrength) : '';
+    $('box-offset-x').value = String(box.offsetXMm ?? 0);
+    $('box-offset-y').value = String(box.offsetYMm ?? 0);
+    $('box-layout-style').value = box.layoutStyle || 'flow';
+    $('box-grid-opts').classList.toggle('hidden', (box.layoutStyle || 'flow') !== 'grid');
+    $('box-comp-cell').value = String(box.compCellMm ?? 8);
+    $('box-wrap').checked = box.wrap !== false;
+    $('box-indent').checked = Boolean(box.firstLineIndent);
+    $('box-autopaginate').checked = Boolean(box.autoPaginate);
+    $('box-locked').checked = Boolean(box.locked);
+    $('box-visible').checked = box.visible !== false;
+  }
+
+  syncElementGeometryInputsOnly(box);
+}
+
+function syncElementGeometryInputsOnly(box) {
+  $('box-x').value = String(box.xMm);
+  $('box-y').value = String(box.yMm);
+  $('box-w').value = String(box.widthMm);
+  $('box-h').value = String(box.heightMm);
+}
+
+function updateBoxResolvedHint(box) {
+  const hintEl = $('box-resolved-font-hint');
+  if (!hintEl || !box || box.kind === 'svg') return;
+  const resolved = resolveBoxFontBinding(box, state.layout, state.signerBindings, fontEngine);
+  const srcText =
+    resolved.source === 'box'
+      ? '组件独立绑定'
+      : resolved.source === 'kv'
+        ? '命中签字人 KV'
+        : resolved.source === 'signature'
+          ? '命中连笔签名库'
+          : '跟随全局默认';
+  hintEl.textContent = `生效字体：${resolved.label}（${srcText}）`;
+}
+
+function renderQuickSignerChips(box) {
+  const wrap = $('prop-sig-quick-chips');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const names = Array.from(
+    new Set([
+      ...(state.signerBindings || []).map((b) => String(b.key || '').trim()).filter(Boolean),
+      ...fontEngine.listSignatures(),
+    ])
+  );
+  const active = String(box.text || '').trim();
+  for (const n of names) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sig-pill';
+    if (n === active) btn.classList.add('active');
+    if (fontEngine.hasSignature(n)) btn.classList.add('recorded');
+    btn.textContent = n;
+    btn.addEventListener('click', () => {
+      box.text = n;
+      box.fontId = 'auto';
+      $('box-text').value = n;
+      $('box-font-id').value = 'auto';
+      renderQuickSignerChips(box);
+      updateBoxResolvedHint(box);
+      commitSnapshot();
+      rebuildDocument();
+      updateFloatBarPosition();
+    });
+    wrap.appendChild(btn);
+  }
+}
+
+function renderPageOutline() {
+  const listEl = $('prop-outline-list');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  const els = state.elements || [];
+  if (els.length === 0) {
+    listEl.innerHTML = '<div class="muted-cell">画布暂无组件，可从左侧拖入文本框或签名</div>';
+    return;
+  }
+  for (const el of els) {
+    const row = document.createElement('div');
+    row.className = 'outline-item';
+
+    const ico = document.createElement('span');
+    ico.textContent = el.kind === 'signature' ? '✍️' : el.kind === 'svg' ? '🖼️' : el.subkind === 'rmb' ? '💰' : '📝';
+
+    const title = document.createElement('span');
+    title.className = 'outline-title';
+    title.textContent = el.name || el.text || '组件';
+
+    const resolved = resolveBoxFontBinding(el, state.layout, state.signerBindings, fontEngine);
+    const meta = document.createElement('span');
+    meta.className = 'outline-meta';
+    meta.textContent = resolved.label;
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'btn btn-xs btn-ghost';
+    del.textContent = '×';
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteBox(el.id);
+    });
+
+    row.addEventListener('click', () => {
+      selectedBoxId = el.id;
+      preview.setSelectedBoxId(el.id);
+      syncRightInspector();
+      updateFloatBarPosition();
+    });
+
+    row.append(ico, title, meta, del);
+    listEl.appendChild(row);
+  }
 }
 
 // ---- 同步控件与 state ----
@@ -388,41 +826,19 @@ function syncControlsFromState() {
   $('wifi-ws-port').value = String(d.wifiWsPort || 81);
   updateTransportOptionVisibility();
 
-  $('text-input').value = state.text;
-  refreshAllFontSelects();
-  $('use-personal-glyphs').checked = l.usePersonalGlyphs !== false;
-  updatePersonalGlyphCount();
-
-  $('template-type').value = l.templateType || 'note';
   $('paper-preset').value = l.paperPreset || 'A4';
   $('paper-custom-w').value = String(l.customWidthMm || 210);
   $('paper-custom-h').value = String(l.customHeightMm || 297);
   $('paper-landscape').checked = Boolean(l.landscape);
-  $('show-guides').checked = l.showGuides !== false;
-  $('first-line-indent').checked = Boolean(l.firstLineIndent);
+  $('page-guide-style').value = l.pageGuideStyle || 'ruled';
+  $('toggle-frames').checked = l.showFrames !== false;
+  preview.setShowBoxFrames(l.showFrames !== false);
   $('toggle-travel').checked = state.showTravelPaths !== false;
   preview.setShowTravel(state.showTravelPaths !== false);
 
-  $('font-size-mm').value = String(l.fontSizeMm);
-  $('line-height-mm').value = String(l.lineHeightMm);
-  $('char-spacing-mm').value = String(l.charSpacingMm);
-  $('text-align').value = l.textAlign || 'left';
-  $('margin-top').value = String(l.marginTop);
-  $('margin-bottom').value = String(l.marginBottom);
-  $('margin-left').value = String(l.marginLeft);
-  $('margin-right').value = String(l.marginRight);
-
-  $('comp-rows').value = String(l.compRows);
-  $('comp-cols').value = String(l.compCols);
-  $('comp-cell-w').value = String(l.compCellWidthMm);
-  $('comp-cell-h').value = String(l.compCellHeightMm);
-  $('comp-row-gap').value = String(l.compRowSpacingMm);
-  $('comp-col-gap').value = String(l.compColSpacingMm);
-
-  $('svg-offset-x').value = String(l.svgOffsetXMm);
-  $('svg-offset-y').value = String(l.svgOffsetYMm);
-  $('svg-scale').value = String(l.svgScale);
-  updateTemplateFieldVisibility();
+  refreshAllFontSelects();
+  $('use-personal-glyphs').checked = l.usePersonalGlyphs !== false;
+  updatePersonalGlyphCount();
 
   $('bg-visible').checked = bg.visible !== false;
   $('bg-opacity').value = String(bg.opacity ?? 0.55);
@@ -462,60 +878,13 @@ function syncControlsFromState() {
   $('flip-180').checked = Boolean(d.flip180);
   $('auto-set-origin').checked = Boolean(d.autoSetOrigin);
 
-  renderTextboxList();
-  syncSelectedBoxInspector();
+  syncRightInspector();
 }
 
 function updateTransportOptionVisibility() {
   const mode = $('transport-mode').value;
   $('serial-opts').classList.toggle('hidden', mode !== 'serial');
   $('wifi-opts').classList.toggle('hidden', mode !== 'wifi');
-}
-
-function switchLeftTab(targetTab) {
-  document.querySelectorAll('[data-left-tab]').forEach((b) =>
-    b.classList.toggle('active', b.dataset.leftTab === targetTab)
-  );
-  document.querySelectorAll('[data-left-panel]').forEach((p) =>
-    p.classList.toggle('hidden', p.dataset.leftPanel !== targetTab)
-  );
-}
-
-function updateTemplateFieldVisibility() {
-  const tpl = $('template-type').value;
-  const preset = $('paper-preset').value;
-  const isFree = tpl === 'freeform';
-  const isReceiptPaper = preset === 'RECEIPT_STD' || preset === 'RECEIPT_WIDE';
-  $('freeform-panel').classList.toggle('hidden', !isFree);
-  $('text-editor-card').classList.toggle('hidden', isFree);
-  $('flow-layout-fields').classList.toggle(
-    'hidden',
-    isFree || tpl === 'composition' || tpl === 'svg'
-  );
-  $('indent-check-wrap').classList.toggle('hidden', isFree || tpl === 'svg');
-  $('comp-layout-fields').classList.toggle('hidden', tpl !== 'composition');
-  $('svg-layout-fields').classList.toggle('hidden', tpl !== 'svg');
-  $('custom-paper-row').classList.toggle('hidden', preset !== 'CUSTOM');
-
-  const receiptBtn = $('quick-receipt-btn');
-  const multiBtn = $('quick-multisign-btn');
-  const noteBtn = $('quick-note-btn');
-  const receiptActive = isFree && isReceiptPaper;
-  const multiActive = isFree && !isReceiptPaper;
-  const noteActive = !isFree && tpl !== 'svg';
-
-  if (receiptBtn) {
-    receiptBtn.className = `btn btn-xs ${receiptActive ? 'btn-primary is-active' : 'btn-ghost'}`;
-    receiptBtn.textContent = receiptActive ? '✓ 收据模式' : '🧾 三联收据';
-  }
-  if (multiBtn) {
-    multiBtn.className = `btn btn-xs ${multiActive ? 'btn-primary is-active' : 'btn-ghost'}`;
-    multiBtn.textContent = multiActive ? '✓ A4多签名' : '✍️ A4多签名';
-  }
-  if (noteBtn) {
-    noteBtn.className = `btn btn-xs ${noteActive ? 'btn-primary is-active' : 'btn-ghost'}`;
-    noteBtn.textContent = noteActive ? '✓ 长文本' : '📝 长文本';
-  }
 }
 
 function updatePenFieldVisibility() {
@@ -531,119 +900,6 @@ function updateJitterLabels() {
   $('val-angle-jitter').textContent = `${state.layout.angleJitterDeg}°`;
   $('val-baseline-jitter').textContent = `${state.layout.baselineJitterMm}mm`;
   $('val-stroke-noise').textContent = `${state.layout.strokeNoiseMm}mm`;
-}
-
-// ---- 自由文本框列表 & 属性面板 ----
-function renderTextboxList() {
-  const listEl = $('textbox-list');
-  if (!listEl) return;
-  listEl.innerHTML = '';
-
-  for (const box of state.textBoxes || []) {
-    const row = document.createElement('div');
-    row.className = `tb-row${box.id === selectedBoxId ? ' active' : ''}`;
-
-    const label = document.createElement('span');
-    label.className = 'tb-label';
-    label.textContent = `${box.locked ? '🔒' : ''}${box.name || '字段'}`;
-    label.title = `${box.name} (${box.xMm}, ${box.yMm})`;
-
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'tb-inline-input';
-    input.value = box.text || '';
-    input.placeholder = '输入内容...';
-    input.addEventListener('focus', () => {
-      if (selectedBoxId !== box.id) {
-        selectedBoxId = box.id;
-        preview.setSelectedBoxId(box.id);
-        syncSelectedBoxInspector();
-        Array.from(listEl.children).forEach((el, idx) => {
-          el.classList.toggle('active', state.textBoxes[idx]?.id === box.id);
-        });
-      }
-    });
-    input.addEventListener('input', () => {
-      box.text = input.value;
-      if (selectedBoxId === box.id) {
-        $('box-text').value = box.text;
-      }
-      scheduleRebuild();
-    });
-
-    const lockBtn = document.createElement('button');
-    lockBtn.type = 'button';
-    lockBtn.className = 'btn btn-xs btn-ghost';
-    lockBtn.textContent = box.locked ? '🔒' : '🔓';
-    lockBtn.title = box.locked ? '解锁位置' : '锁定位置';
-    lockBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      box.locked = !box.locked;
-      renderTextboxList();
-      syncSelectedBoxInspector();
-      rebuildDocument();
-    });
-
-    row.addEventListener('click', () => {
-      selectedBoxId = box.id;
-      preview.setSelectedBoxId(box.id);
-      renderTextboxList();
-      syncSelectedBoxInspector();
-    });
-
-    row.append(label, input, lockBtn);
-    listEl.appendChild(row);
-  }
-}
-
-function syncSelectedBoxInspector() {
-  const inspector = $('textbox-inspector');
-  const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
-  if (!box) {
-    inspector.classList.add('hidden');
-    return;
-  }
-  inspector.classList.remove('hidden');
-  $('box-name').value = box.name || '';
-  $('box-text').value = box.text || '';
-  $('box-align').value = box.align || 'left';
-
-  const boxFontSel = $('box-font-id');
-  if (boxFontSel) {
-    const val = box.fontId || 'auto';
-    boxFontSel.value = Array.from(boxFontSel.options).some((o) => o.value === val) ? val : 'auto';
-  }
-  updateBoxResolvedHint(box);
-
-  syncSelectedBoxInspectorValuesOnly(box);
-  $('box-fontsize').value = String(box.fontSizeMm ?? 5);
-  $('box-spacing').value = String(box.charSpacingMm ?? 0.5);
-  $('box-lineheight').value = String(box.lineHeightMm ?? 7);
-  $('box-wrap').checked = box.wrap !== false;
-  $('box-locked').checked = Boolean(box.locked);
-  $('box-visible').checked = box.visible !== false;
-}
-
-function updateBoxResolvedHint(box) {
-  const hintEl = $('box-resolved-font-hint');
-  if (!hintEl || !box) return;
-  const resolved = resolveBoxFontBinding(box, state.layout, state.signerBindings, fontEngine);
-  const srcText =
-    resolved.source === 'box'
-      ? '框独立绑定'
-      : resolved.source === 'kv'
-        ? '命中签字人 KV'
-        : resolved.source === 'signature'
-          ? '命中连笔签名库'
-          : '跟随全局默认';
-  hintEl.textContent = `当前生效：${resolved.label}（${srcText}）`;
-}
-
-function syncSelectedBoxInspectorValuesOnly(box) {
-  $('box-x').value = String(box.xMm);
-  $('box-y').value = String(box.yMm);
-  $('box-w').value = String(box.widthMm);
-  $('box-h').value = String(box.heightMm);
 }
 
 // ---- 背景底图加载 ----
@@ -671,7 +927,7 @@ function loadBackgroundFile(file) {
     applyBgDataUrl(dataUrl);
     await saveBackgroundImage(dataUrl);
     saveAppState(state);
-    showToast('已加载页面背景底图并保存到本地缓存', 'success');
+    showToast('已加载背景底图并写入本地缓存', 'success');
   };
   reader.readAsDataURL(file);
 }
@@ -680,7 +936,7 @@ function loadBackgroundFile(file) {
 let typesetSeq = 0;
 let rebuildTimer = null;
 
-function scheduleRebuild(delay = 140) {
+function scheduleRebuild(delay = 120) {
   clearTimeout(rebuildTimer);
   rebuildTimer = setTimeout(() => rebuildDocument(), delay);
 }
@@ -695,15 +951,14 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
     $('external-mode-banner').classList.remove('hidden');
     renderPageTabs();
     showActivePage({ resetPlayback });
+    updateFloatBarPosition();
     return;
   }
   $('external-mode-banner').classList.add('hidden');
 
   const renderCurrentPages = (resetPb) => {
     pages = typesetDocument({
-      text: state.text,
-      textBoxes: state.textBoxes,
-      svgData,
+      elements: state.elements,
       layoutConfig: state.layout,
       signerBindings: state.signerBindings,
       fontEngine,
@@ -714,43 +969,46 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
     }
     renderPageTabs();
     showActivePage({ resetPlayback: resetPb });
+    if (!selectedBoxId) {
+      renderPageOutline();
+    }
   };
 
-  // 先立即排版并渲染，避免在线笔画或远程字体加载慢时切换模式或预览卡顿
+  // 先立即排版并渲染（即使断网或 CDN 阻塞也能在 16ms 内响应）
   renderCurrentPages(resetPlayback);
 
-  const tpl = state.layout.templateType;
-  if (tpl !== 'svg') {
-    const statusEl = $('font-load-status');
-    const jobs = [];
-    if (tpl === 'freeform') {
-      for (const box of state.textBoxes || []) {
-        if (!box || box.visible === false || !box.text?.trim()) continue;
-        const binding = resolveBoxFontBinding(box, state.layout, state.signerBindings, fontEngine);
-        if (binding.type === 'font') {
-          jobs.push({
-            text: box.text,
-            config: { ...state.layout, fontId: binding.fontId },
-          });
-        }
-      }
-    } else {
-      jobs.push({ text: state.text, config: state.layout });
-    }
-
-    try {
-      await fontEngine.prepareJobs(jobs, (done, total) => {
-        if (seq !== typesetSeq) return;
-        statusEl.textContent = `正在下载汉字笔画数据: ${done}/${total}`;
+  const jobs = [];
+  for (const el of state.elements || []) {
+    if (!el || el.visible === false || el.kind === 'svg' || !el.text?.trim()) continue;
+    const binding = resolveBoxFontBinding(el, state.layout, state.signerBindings, fontEngine);
+    if (binding.type === 'font') {
+      jobs.push({
+        text: el.text,
+        config: { ...state.layout, fontId: binding.fontId },
       });
-      if (seq !== typesetSeq) return;
-      const defFont = fontLibrary.getFontById(state.layout.defaultFontId || 'medians:hanzi');
-      statusEl.textContent = `字体已就绪：${defFont?.name || '规范汉字中线'}`;
-      renderCurrentPages(false);
-    } catch {
-      if (seq !== typesetSeq) return;
-      statusEl.textContent = '部分在线字体受限，已自动回退离线骨架';
     }
+  }
+
+  const statusEl = $('font-load-status');
+  if (jobs.length === 0) {
+    statusEl.textContent = '就绪';
+    return;
+  }
+
+  try {
+    await fontEngine.prepareJobs(jobs, (done, total) => {
+      if (seq !== typesetSeq) return;
+      statusEl.textContent = `加载笔画: ${done}/${total}`;
+    });
+    if (seq !== typesetSeq) return;
+    const defFont = fontLibrary.getFontById(state.layout.defaultFontId || 'medians:hanzi');
+    statusEl.textContent = `已就绪（${defFont?.name || '默认'}）`;
+    renderCurrentPages(false);
+    const curBox = findSelectedBox();
+    if (curBox) updateBoxResolvedHint(curBox);
+  } catch {
+    if (seq !== typesetSeq) return;
+    statusEl.textContent = '部分字体已回退离线骨架';
   }
 }
 
@@ -761,11 +1019,7 @@ function renderPageTabs() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `page-tab${idx === activePageIndex ? ' active' : ''}`;
-    btn.textContent = importedGcodePage
-      ? '外部 G-code'
-      : state.layout.templateType === 'freeform'
-        ? '自由套打页'
-        : `第 ${idx + 1} 页`;
+    btn.textContent = importedGcodePage ? '外部 G-code' : `第 ${idx + 1} 页`;
     btn.addEventListener('click', () => {
       activePageIndex = idx;
       renderPageTabs();
@@ -799,150 +1053,152 @@ function showActivePage({ resetPlayback = false } = {}) {
   }
 
   const st = currentGcodeResult.stats;
-  $('page-stats').textContent = `${page.charCount} 字符 · ${page.strokes.length} 笔 · 书写 ${st.drawDistanceMm}mm · ${st.lineCount} 行`;
+  $('page-stats').textContent = `${page.charCount} 字 · ${page.strokes.length} 笔 · 书写 ${st.drawDistanceMm}mm · ${st.lineCount} 行`;
 }
 
-// ---- 事件绑定：左侧 Tab 与配置控件 ----
-document.querySelectorAll('[data-left-tab]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    switchLeftTab(btn.dataset.leftTab);
+// ---- 事件绑定：左侧组件盘、模板预设与弹窗 ----
+document.querySelectorAll('.palette-item[data-comp-kind]').forEach((item) => {
+  const kind = item.dataset.compKind;
+  item.addEventListener('dragstart', (e) => {
+    e.dataTransfer.setData('application/x-grbl-component', kind);
+    e.dataTransfer.effectAllowed = 'copy';
+  });
+  item.addEventListener('click', () => {
+    if (kind === 'svg') {
+      pendingSvgDropCoords = null;
+      $('import-svg-input').click();
+      return;
+    }
+    addComponentAt(kind, null, null);
   });
 });
 
-function enterFreeformMode({ applyReceiptPaper = false, preset = null, showNotice = false } = {}) {
+$('preset-fullpage-btn').addEventListener('click', () => {
+  closeInlineEditor();
   importedGcodePage = null;
-  switchLeftTab('typeset');
-  state.layout.templateType = 'freeform';
-  $('template-type').value = 'freeform';
-
-  if (preset === 'multisign') {
-    state.layout.paperPreset = 'A4';
-    state.layout.landscape = false;
-    $('paper-preset').value = 'A4';
-    $('paper-landscape').checked = false;
-    if (!Array.isArray(state.textBoxes) || state.textBoxes.length === 0 || state.textBoxes[0]?.id?.startsWith('box_')) {
-      state.textBoxes = createA4MultiSignDemoBoxes();
-    }
-  } else if (applyReceiptPaper || preset === 'receipt') {
-    state.layout.paperPreset = 'RECEIPT_STD';
-    state.layout.landscape = true;
-    $('paper-preset').value = 'RECEIPT_STD';
-    $('paper-landscape').checked = true;
-    if (!Array.isArray(state.textBoxes) || state.textBoxes.length === 0 || state.textBoxes[0]?.id?.startsWith('sign_')) {
-      state.textBoxes = createReceiptDemoBoxes();
-    }
-  } else if (!Array.isArray(state.textBoxes) || state.textBoxes.length === 0) {
-    state.textBoxes = createReceiptDemoBoxes();
-  }
-
-  if (!state.textBoxes.some((b) => b.id === selectedBoxId)) {
-    selectedBoxId = state.textBoxes[0]?.id || null;
-  }
-  updateTemplateFieldVisibility();
-  renderTextboxList();
-  syncSelectedBoxInspector();
+  state.layout.paperPreset = 'A4';
+  state.layout.landscape = false;
+  state.layout.pageGuideStyle = 'ruled';
+  state.elements = [createFullPageTextBox(SAMPLE_TEXT)];
+  selectedBoxId = state.elements[0].id;
+  commitSnapshot();
+  syncControlsFromState();
   preview._needsInitialFit = true;
   rebuildDocument({ resetPlayback: true });
-  if (showNotice) {
-    showToast(
-      preset === 'multisign'
-        ? '已切换为 A4 多签名 KV 混排模式 (210 × 297 mm)'
-        : '已切换为三联收据自由套打模式 (190 × 93 mm)',
-      'success'
-    );
-  }
-}
+  showToast('已重置为 A4 全页自由文本框（双击纸面可输入，拖入签名可混排）', 'success');
+});
 
 $('quick-receipt-btn').addEventListener('click', () => {
-  enterFreeformMode({ applyReceiptPaper: true, preset: 'receipt', showNotice: true });
+  closeInlineEditor();
+  importedGcodePage = null;
+  state.layout.paperPreset = 'RECEIPT_STD';
+  state.layout.landscape = true;
+  state.layout.pageGuideStyle = 'none';
+  state.elements = createReceiptDemoBoxes();
+  selectedBoxId = state.elements[0]?.id || null;
+  commitSnapshot();
+  syncControlsFromState();
+  preview._needsInitialFit = true;
+  rebuildDocument({ resetPlayback: true });
+  showToast('已切换为三联收据模板 (190 × 93 mm)', 'success');
 });
 
 $('quick-multisign-btn').addEventListener('click', () => {
-  enterFreeformMode({ preset: 'multisign', showNotice: true });
-});
-
-$('quick-note-btn').addEventListener('click', () => {
+  closeInlineEditor();
   importedGcodePage = null;
-  state.layout.templateType = 'note';
   state.layout.paperPreset = 'A4';
   state.layout.landscape = false;
-  $('template-type').value = 'note';
-  $('paper-preset').value = 'A4';
-  $('paper-landscape').checked = false;
-  updateTemplateFieldVisibility();
+  state.layout.pageGuideStyle = 'none';
+  state.elements = createA4MultiSignDemoBoxes();
+  selectedBoxId = state.elements[0]?.id || null;
+  commitSnapshot();
+  syncControlsFromState();
   preview._needsInitialFit = true;
   rebuildDocument({ resetPlayback: true });
-  showToast('已切换为 A4 长文本手写模式', 'info');
+  showToast('已生成 A4 多签名表格（每个签名自动匹配 KV 字体）', 'success');
 });
 
-$('go-kv-tab-btn').addEventListener('click', () => switchLeftTab('fonts'));
-$('open-font-studio-shortcut-btn').addEventListener('click', () => fontStudioDialog.open('all'));
-$('open-font-studio-btn').addEventListener('click', () => fontStudioDialog.open('all'));
-
-$('text-input').addEventListener('input', (e) => {
-  state.text = e.target.value;
+$('preset-comp-btn').addEventListener('click', () => {
+  closeInlineEditor();
   importedGcodePage = null;
-  scheduleRebuild(180);
+  state.layout.paperPreset = 'A4';
+  state.layout.landscape = false;
+  state.layout.pageGuideStyle = 'composition';
+  state.elements = [createCompositionPageBox(SAMPLE_TEXT)];
+  selectedBoxId = state.elements[0].id;
+  commitSnapshot();
+  syncControlsFromState();
+  preview._needsInitialFit = true;
+  rebuildDocument({ resetPlayback: true });
+  showToast('已切换为 A4 作文方格（自动分页）', 'info');
 });
 
+$('preset-clear-btn').addEventListener('click', () => {
+  closeInlineEditor();
+  importedGcodePage = null;
+  state.elements = [];
+  selectedBoxId = null;
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument({ resetPlayback: true });
+  updateFloatBarPosition();
+  showToast('已清空当前画布组件，可从左侧拖入组件', 'info');
+});
+
+$('open-kv-studio-btn').addEventListener('click', () => {
+  refreshAllFontSelects();
+  kvStudioDialog.showModal();
+});
+$('open-font-studio-btn').addEventListener('click', () => fontStudioDialog.open('all'));
+$('open-recorder-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  recorderDialog.openSignature(box?.kind === 'signature' && box.text?.trim() ? box.text.trim() : '张三');
+});
+
+$('undo-btn').addEventListener('click', () => performUndo());
+
+// ---- 右侧 Tab 切换 ----
+document.querySelectorAll('[data-right-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => switchRightTab(btn.dataset.rightTab));
+});
+$('prop-back-page-btn').addEventListener('click', () => {
+  selectedBoxId = null;
+  preview.setSelectedBoxId(null);
+  syncRightInspector();
+  updateFloatBarPosition();
+});
+
+// ---- 画布工具栏与页面级控件绑定 ----
 const bindLayoutInput = (id, key, parser = (v) => v, onAfter) => {
   const el = $(id);
   const evt = el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input';
   el.addEventListener(evt, (e) => {
     const val = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
     state.layout[key] = val;
-    const handled = onAfter?.(val);
-    if (handled !== false) {
-      rebuildDocument();
-    }
+    onAfter?.(val);
+    rebuildDocument();
   });
 };
 
-bindLayoutInput('global-font-select', 'defaultFontId', String, (val) => {
-  const f = fontLibrary.getFontById(val);
-  $('val-default-font-name').textContent = f?.name || val;
-  syncSelectedBoxInspector();
-});
-bindLayoutInput('use-personal-glyphs', 'usePersonalGlyphs', Boolean);
-bindLayoutInput('template-type', 'templateType', String, (val) => {
-  if (val === 'freeform') {
-    enterFreeformMode({ applyReceiptPaper: false, showNotice: false });
-    return false;
-  }
-  updateTemplateFieldVisibility();
-  preview._needsInitialFit = true;
-});
 bindLayoutInput('paper-preset', 'paperPreset', String, () => {
-  updateTemplateFieldVisibility();
+  $('custom-paper-row').classList.toggle('hidden', $('paper-preset').value !== 'CUSTOM');
+  commitSnapshot();
   preview._needsInitialFit = true;
 });
 bindLayoutInput('paper-custom-w', 'customWidthMm', Number);
 bindLayoutInput('paper-custom-h', 'customHeightMm', Number);
 bindLayoutInput('paper-landscape', 'landscape', Boolean, () => {
+  commitSnapshot();
   preview._needsInitialFit = true;
 });
-bindLayoutInput('show-guides', 'showGuides', Boolean);
-bindLayoutInput('first-line-indent', 'firstLineIndent', Boolean);
-
-bindLayoutInput('font-size-mm', 'fontSizeMm', Number);
-bindLayoutInput('line-height-mm', 'lineHeightMm', Number);
-bindLayoutInput('char-spacing-mm', 'charSpacingMm', Number);
-bindLayoutInput('text-align', 'textAlign', String);
-bindLayoutInput('margin-top', 'marginTop', Number);
-bindLayoutInput('margin-bottom', 'marginBottom', Number);
-bindLayoutInput('margin-left', 'marginLeft', Number);
-bindLayoutInput('margin-right', 'marginRight', Number);
-
-bindLayoutInput('comp-rows', 'compRows', Number);
-bindLayoutInput('comp-cols', 'compCols', Number);
-bindLayoutInput('comp-cell-w', 'compCellWidthMm', Number);
-bindLayoutInput('comp-cell-h', 'compCellHeightMm', Number);
-bindLayoutInput('comp-row-gap', 'compRowSpacingMm', Number);
-bindLayoutInput('comp-col-gap', 'compColSpacingMm', Number);
-
-bindLayoutInput('svg-offset-x', 'svgOffsetXMm', Number);
-bindLayoutInput('svg-offset-y', 'svgOffsetYMm', Number);
-bindLayoutInput('svg-scale', 'svgScale', Number);
+bindLayoutInput('page-guide-style', 'pageGuideStyle', String, () => commitSnapshot());
+bindLayoutInput('toggle-frames', 'showFrames', Boolean, (val) => {
+  preview.setShowBoxFrames(val);
+});
+bindLayoutInput('global-font-select', 'defaultFontId', String, () => {
+  syncRightInspector();
+});
+bindLayoutInput('use-personal-glyphs', 'usePersonalGlyphs', Boolean);
 
 bindLayoutInput('stroke-smooth', 'strokeSmooth', Boolean);
 bindLayoutInput('tps-strength', 'tpsStrength', Number, updateJitterLabels);
@@ -956,94 +1212,186 @@ $('reroll-seed-btn').addEventListener('click', () => {
   rebuildDocument();
 });
 
-// ---- 自由文本框按钮与属性绑定 ----
-$('add-box-btn').addEventListener('click', () => {
-  const id = `box_${Date.now().toString(36)}`;
-  const newBox = {
-    id,
-    name: `文本框 ${(state.textBoxes?.length || 0) + 1}`,
-    text: '新字段内容',
-    xMm: 25,
-    yMm: 25,
-    widthMm: 60,
-    heightMm: 10,
-    fontSizeMm: 5.0,
-    charSpacingMm: 0.5,
-    lineHeightMm: 7.5,
-    align: 'left',
-    wrap: true,
-    locked: false,
-    visible: true,
+// ---- 悬浮工具条与就地编辑器事件 ----
+$('canvas-inline-textarea').addEventListener('input', (e) => {
+  const box = (state.elements || []).find((b) => b.id === inlineEditingBoxId);
+  if (!box) return;
+  box.text = e.target.value;
+  if (selectedBoxId === box.id) {
+    $('box-text').value = box.text;
+    if (box.kind === 'signature') renderQuickSignerChips(box);
+    updateBoxResolvedHint(box);
+  }
+  scheduleRebuild(90);
+});
+
+$('canvas-inline-textarea').addEventListener('keydown', (e) => {
+  const box = (state.elements || []).find((b) => b.id === inlineEditingBoxId);
+  if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === 'Enter')) {
+    e.preventDefault();
+    closeInlineEditor();
+    rebuildDocument();
+  } else if (e.key === 'Enter' && !e.shiftKey && box && box.wrap === false) {
+    e.preventDefault();
+    closeInlineEditor();
+    rebuildDocument();
+  }
+});
+
+$('canvas-inline-textarea').addEventListener('blur', () => {
+  closeInlineEditor();
+  rebuildDocument();
+});
+
+$('float-font-select').addEventListener('change', (e) => {
+  const box = findSelectedBox();
+  if (!box) return;
+  box.fontId = e.target.value;
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument();
+  updateFloatBarPosition();
+});
+
+$('float-size-dec').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box) return;
+  box.fontSizeMm = Math.max(2, Math.round(((box.fontSizeMm ?? 6) - 0.5) * 10) / 10);
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument();
+  updateFloatBarPosition();
+});
+
+$('float-size-inc').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box) return;
+  box.fontSizeMm = Math.min(40, Math.round(((box.fontSizeMm ?? 6) + 0.5) * 10) / 10);
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument();
+  updateFloatBarPosition();
+});
+
+$('float-dup-btn').addEventListener('click', () => duplicateBox(selectedBoxId));
+$('float-lock-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box) return;
+  box.locked = !box.locked;
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument();
+  updateFloatBarPosition();
+});
+$('float-del-btn').addEventListener('click', () => deleteBox(selectedBoxId));
+
+// ---- 右侧属性检查器控件绑定 ----
+const bindBoxInput = (id, key, parser = (v) => v, onAfter) => {
+  const el = $(id);
+  const evt = el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input';
+  el.addEventListener(evt, (e) => {
+    const box = findSelectedBox();
+    if (!box) return;
+    box[key] = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
+    onAfter?.(box);
+    scheduleRebuild(100);
+  });
+};
+
+bindBoxInput('box-name', 'name', String);
+bindBoxInput('box-text', 'text', String, (box) => {
+  if (box.kind === 'signature') renderQuickSignerChips(box);
+  updateBoxResolvedHint(box);
+});
+bindBoxInput('box-font-id', 'fontId', String, (box) => {
+  updateBoxResolvedHint(box);
+  updateFloatBarPosition();
+});
+bindBoxInput('box-fontsize', 'fontSizeMm', (v) => Math.max(2, Number(v)), () => updateFloatBarPosition());
+bindBoxInput('box-spacing', 'charSpacingMm', Number);
+bindBoxInput('box-lineheight', 'lineHeightMm', (v) => Math.max(3, Number(v)));
+bindBoxInput('box-align', 'align', String);
+bindBoxInput('box-skew', 'skewDeg', Number);
+bindBoxInput('box-tps', 'tpsStrength', (v) => (v === '' ? null : Math.max(0, Math.min(1, Number(v)))));
+bindBoxInput('box-offset-x', 'offsetXMm', Number);
+bindBoxInput('box-offset-y', 'offsetYMm', Number);
+bindBoxInput('box-layout-style', 'layoutStyle', String, (box) => {
+  $('box-grid-opts').classList.toggle('hidden', box.layoutStyle !== 'grid');
+});
+bindBoxInput('box-comp-cell', 'compCellMm', (v) => Math.max(4, Number(v)));
+bindBoxInput('box-wrap', 'wrap', Boolean);
+bindBoxInput('box-indent', 'firstLineIndent', Boolean);
+bindBoxInput('box-autopaginate', 'autoPaginate', Boolean);
+bindBoxInput('box-locked', 'locked', Boolean, () => updateFloatBarPosition());
+bindBoxInput('box-visible', 'visible', Boolean);
+
+bindBoxInput('box-x', 'xMm', Number, () => updateFloatBarPosition());
+bindBoxInput('box-y', 'yMm', Number, () => updateFloatBarPosition());
+bindBoxInput('box-w', 'widthMm', (v) => Math.max(6, Number(v)), () => updateFloatBarPosition());
+bindBoxInput('box-h', 'heightMm', (v) => Math.max(4, Number(v)), () => updateFloatBarPosition());
+
+$('box-dup-btn').addEventListener('click', () => duplicateBox(selectedBoxId));
+$('box-delete-btn').addEventListener('click', () => deleteBox(selectedBoxId));
+
+$('box-center-h-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box || box.locked) return;
+  const { widthMm } = resolvePaperDimensions(state.layout);
+  box.xMm = Math.round(((widthMm - box.widthMm) / 2) * 10) / 10;
+  commitSnapshot();
+  syncElementGeometryInputsOnly(box);
+  rebuildDocument();
+  updateFloatBarPosition();
+});
+
+$('box-fill-page-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box || box.locked) return;
+  const { widthMm, heightMm } = resolvePaperDimensions(state.layout);
+  box.xMm = 18;
+  box.yMm = 24;
+  box.widthMm = Math.max(40, widthMm - 36);
+  box.heightMm = Math.max(40, heightMm - 48);
+  commitSnapshot();
+  syncElementGeometryInputsOnly(box);
+  rebuildDocument();
+  updateFloatBarPosition();
+});
+
+$('prop-sig-save-kv-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  if (!box) return;
+  const key = String(box.text || '').trim();
+  if (!key) return showToast('请先输入签字人姓名再保存 KV', 'warning');
+
+  const resolved = resolveBoxFontBinding(box, state.layout, state.signerBindings, fontEngine);
+  const existing = state.signerBindings.find((b) => String(b.key || '').trim() === key);
+  const isSig = resolved.type === 'signature';
+  const patch = {
+    fontId: isSig ? state.layout.defaultFontId || 'web:hongleixingshu' : resolved.fontId,
+    useSignature: isSig,
+    skewDeg: Number(box.skewDeg || 0),
+    sizeScale: 1.0,
+    tpsStrength: box.tpsStrength ?? state.layout.tpsStrength ?? 0.35,
+    offsetXMm: Number(box.offsetXMm || 0),
+    offsetYMm: Number(box.offsetYMm || 0),
   };
-  state.textBoxes = [...(state.textBoxes || []), newBox];
-  selectedBoxId = id;
-  renderTextboxList();
-  syncSelectedBoxInspector();
-  rebuildDocument();
-});
 
-$('demo-receipt-btn').addEventListener('click', () => {
-  state.textBoxes = createReceiptDemoBoxes();
-  state.layout.paperPreset = 'RECEIPT_STD';
-  state.layout.landscape = true;
-  selectedBoxId = state.textBoxes[0].id;
-  $('paper-preset').value = 'RECEIPT_STD';
-  $('paper-landscape').checked = true;
-  renderTextboxList();
-  syncSelectedBoxInspector();
-  preview._needsInitialFit = true;
-  rebuildDocument({ resetPlayback: true });
-  showToast('已重置为经典三联收据字段布局', 'info');
-});
-
-$('lock-all-boxes-btn').addEventListener('click', () => {
-  const anyUnlocked = (state.textBoxes || []).some((b) => !b.locked);
-  for (const b of state.textBoxes || []) {
-    b.locked = anyUnlocked;
+  if (existing) {
+    Object.assign(existing, patch);
+  } else {
+    state.signerBindings.push({ id: `kv_${Date.now().toString(36)}`, key, ...patch });
   }
-  $('lock-all-boxes-btn').textContent = anyUnlocked ? '解锁全部' : '锁定全部';
-  renderTextboxList();
-  syncSelectedBoxInspector();
+  box.fontId = 'auto';
+  refreshAllFontSelects();
+  syncRightInspector();
   rebuildDocument();
+  showToast(`已保存签字人「${key}」参数到 KV 库`, 'success');
 });
 
-$('export-tpl-btn').addEventListener('click', () => {
-  const json = exportReceiptTemplateJson(state, bgDataUrl);
-  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'receipt_template.json';
-  a.click();
-  URL.revokeObjectURL(url);
-});
-
-$('import-tpl-input').addEventListener('change', async (e) => {
-  const file = e.target.files?.[0];
-  e.target.value = '';
-  if (!file) return;
-  try {
-    const txt = await file.text();
-    const data = parseReceiptTemplateJson(txt);
-    state.textBoxes = data.textBoxes;
-    state.layout.templateType = 'freeform';
-    if (data.paperPreset) state.layout.paperPreset = data.paperPreset;
-    if (data.customWidthMm) state.layout.customWidthMm = data.customWidthMm;
-    if (data.customHeightMm) state.layout.customHeightMm = data.customHeightMm;
-    if (typeof data.landscape === 'boolean') state.layout.landscape = data.landscape;
-    if (data.background) state.background = { ...state.background, ...data.background };
-    if (data.backgroundImageDataUrl) {
-      applyBgDataUrl(data.backgroundImageDataUrl);
-      await saveBackgroundImage(data.backgroundImageDataUrl);
-    }
-    selectedBoxId = state.textBoxes[0]?.id || null;
-    syncControlsFromState();
-    preview._needsInitialFit = true;
-    await rebuildDocument({ resetPlayback: true });
-    showToast(`已导入收据模板（${state.textBoxes.length} 个文本框）`, 'success');
-  } catch (err) {
-    showToast(`模板导入失败：${err.message}`, 'error');
-  }
+$('prop-sig-record-btn').addEventListener('click', () => {
+  const box = findSelectedBox();
+  recorderDialog.openSignature(box?.text?.trim() || '张三');
 });
 
 $('rmb-convert-btn').addEventListener('click', () => {
@@ -1052,61 +1400,24 @@ $('rmb-convert-btn').addEventListener('click', () => {
   const upper = numberToChineseRmb(val);
   if (!upper) return showToast('金额格式无效', 'warning');
 
-  const boxes = state.textBoxes || [];
+  const box = findSelectedBox();
   const upperBox =
-    boxes.find((b) => (b.name || '').includes('大写')) ||
-    boxes.find((b) => b.id === selectedBoxId);
-  const lowerBox = boxes.find((b) => (b.name || '').includes('小写'));
+    (box?.subkind === 'rmb' ? box : null) ||
+    state.elements.find((b) => b.subkind === 'rmb' || (b.name || '').includes('大写')) ||
+    box;
+  const lowerBox = state.elements.find((b) => (b.name || '').includes('小写'));
 
-  if (upperBox) upperBox.text = upper;
+  if (upperBox) {
+    upperBox.text = upper;
+    upperBox.rmbAmount = val;
+  }
   if (lowerBox && Number.isFinite(Number(val))) {
     lowerBox.text = Number(val).toFixed(2);
   }
-  renderTextboxList();
-  syncSelectedBoxInspector();
+  commitSnapshot();
+  syncRightInspector();
   rebuildDocument();
   showToast(`已填入大写：${upper}`, 'success');
-});
-
-const bindBoxInput = (id, key, parser = (v) => v, onAfter) => {
-  const el = $(id);
-  const evt = el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input';
-  el.addEventListener(evt, (e) => {
-    const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
-    if (!box) return;
-    box[key] = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
-    onAfter?.(box);
-    scheduleRebuild(100);
-  });
-};
-
-bindBoxInput('box-name', 'name', String, () => renderTextboxList());
-bindBoxInput('box-text', 'text', String, (box) => {
-  renderTextboxList();
-  updateBoxResolvedHint(box);
-});
-bindBoxInput('box-font-id', 'fontId', String, (box) => {
-  updateBoxResolvedHint(box);
-});
-bindBoxInput('box-align', 'align', String);
-bindBoxInput('box-x', 'xMm', Number);
-bindBoxInput('box-y', 'yMm', Number);
-bindBoxInput('box-w', 'widthMm', (v) => Math.max(6, Number(v)));
-bindBoxInput('box-h', 'heightMm', (v) => Math.max(4, Number(v)));
-bindBoxInput('box-fontsize', 'fontSizeMm', (v) => Math.max(2, Number(v)));
-bindBoxInput('box-spacing', 'charSpacingMm', Number);
-bindBoxInput('box-lineheight', 'lineHeightMm', (v) => Math.max(3, Number(v)));
-bindBoxInput('box-wrap', 'wrap', Boolean);
-bindBoxInput('box-locked', 'locked', Boolean, () => renderTextboxList());
-bindBoxInput('box-visible', 'visible', Boolean);
-
-$('box-delete-btn').addEventListener('click', () => {
-  if (!selectedBoxId) return;
-  state.textBoxes = (state.textBoxes || []).filter((b) => b.id !== selectedBoxId);
-  selectedBoxId = state.textBoxes[0]?.id || null;
-  renderTextboxList();
-  syncSelectedBoxInspector();
-  rebuildDocument();
 });
 
 // ---- 页面背景底图绑定 ----
@@ -1143,23 +1454,55 @@ bindBgInput('bg-scale', 'scale', Number);
 bindBgInput('bg-offset-x', 'offsetXMm', Number);
 bindBgInput('bg-offset-y', 'offsetYMm', Number);
 
-// ---- 导入 SVG / 外部 G-code / 自定义 JSON 字体 ----
-$('import-svg-input').addEventListener('change', async (e) => {
+// ---- 导入 / 导出模板、SVG 组件与外部 G-code ----
+$('export-tpl-btn').addEventListener('click', () => {
+  const json = exportReceiptTemplateJson(state, bgDataUrl);
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'form_template.json';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+$('import-tpl-input').addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
   try {
     const txt = await file.text();
-    svgData = parseSvgToStrokes(txt, 140);
-    importedGcodePage = null;
-    state.layout.templateType = 'svg';
-    $('template-type').value = 'svg';
-    updateTemplateFieldVisibility();
-    showToast(`SVG 导入成功（共 ${svgData.strokes.length} 条路径）`, 'success');
+    const data = parseReceiptTemplateJson(txt);
+    state.elements = data.elements;
+    if (data.paperPreset) state.layout.paperPreset = data.paperPreset;
+    if (data.customWidthMm) state.layout.customWidthMm = data.customWidthMm;
+    if (data.customHeightMm) state.layout.customHeightMm = data.customHeightMm;
+    if (typeof data.landscape === 'boolean') state.layout.landscape = data.landscape;
+    if (data.pageGuideStyle) state.layout.pageGuideStyle = data.pageGuideStyle;
+    if (Array.isArray(data.signerBindings)) state.signerBindings = data.signerBindings;
+    if (data.background) state.background = { ...state.background, ...data.background };
+    if (data.backgroundImageDataUrl) {
+      applyBgDataUrl(data.backgroundImageDataUrl);
+      await saveBackgroundImage(data.backgroundImageDataUrl);
+    }
+    selectedBoxId = state.elements[0]?.id || null;
+    commitSnapshot();
+    syncControlsFromState();
+    preview._needsInitialFit = true;
     await rebuildDocument({ resetPlayback: true });
-    preview.fitToView();
+    showToast(`已导入模板（${state.elements.length} 个组件）`, 'success');
   } catch (err) {
-    showToast(`SVG 导入失败：${err.message}`, 'error');
+    showToast(`模板导入失败：${err.message}`, 'error');
+  }
+});
+
+$('import-svg-input').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  const coords = pendingSvgDropCoords;
+  pendingSvgDropCoords = null;
+  if (file) {
+    await importSvgFileAsElement(file, coords?.mmX ?? null, coords?.mmY ?? null);
   }
 });
 
@@ -1170,6 +1513,8 @@ $('import-gcode-input').addEventListener('change', async (e) => {
   try {
     const txt = await file.text();
     importedGcodePage = parseGcodeToPreviewPage(txt, state.device);
+    selectedBoxId = null;
+    updateFloatBarPosition();
     showToast(`已导入 ${file.name}（${importedGcodePage.strokes.length} 条笔画）`, 'success');
     preview._needsInitialFit = true;
     await rebuildDocument({ resetPlayback: true });
@@ -1184,7 +1529,7 @@ $('exit-external-btn').addEventListener('click', () => {
   rebuildDocument({ resetPlayback: true });
 });
 
-// ---- 签字人 KV 映射与批量 A4 多签名绑定 ----
+// ---- 签字人 KV 库 & 批量多签名 ----
 $('kv-add-btn').addEventListener('click', () => {
   const key = $('kv-add-key').value.trim();
   const fontVal = $('kv-add-font').value;
@@ -1204,11 +1549,13 @@ $('kv-add-btn').addEventListener('click', () => {
       skewDeg: 0,
       sizeScale: 1.0,
       tpsStrength: 0.38,
+      offsetXMm: 0,
+      offsetYMm: 0,
     });
   }
   $('kv-add-key').value = '';
   renderSignerKvList();
-  syncSelectedBoxInspector();
+  syncRightInspector();
   rebuildDocument();
   showToast(`已绑定签字人「${key}」`, 'success');
 });
@@ -1216,7 +1563,7 @@ $('kv-add-btn').addEventListener('click', () => {
 $('demo-kv-btn').addEventListener('click', () => {
   state.signerBindings = DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b }));
   renderSignerKvList();
-  syncSelectedBoxInspector();
+  syncRightInspector();
   rebuildDocument();
   showToast('已恢复默认 4 组签字人 KV 示例', 'info');
 });
@@ -1239,10 +1586,10 @@ $('import-kv-input').addEventListener('change', async (e) => {
   try {
     const txt = await file.text();
     const data = parseSignerBindingsJson(txt);
-    state.signerBindings = data.signerBindings.map((b) => ({ ...b }));
+    state.signerBindings = data.signerBindings.map((b) => ({ offsetXMm: 0, offsetYMm: 0, ...b }));
     const sigCnt = data.signatures ? fontEngine.importSignaturesObj(data.signatures) : 0;
     refreshAllFontSelects();
-    syncSelectedBoxInspector();
+    syncRightInspector();
     rebuildDocument();
     showToast(`已导入 ${state.signerBindings.length} 条 KV 映射${sigCnt ? `与 ${sigCnt} 个连笔签名` : ''}`, 'success');
   } catch (err) {
@@ -1262,6 +1609,7 @@ $('batch-sign-generate-btn').addEventListener('click', () => {
   const cols = Math.max(1, Math.min(3, Number($('batch-sign-cols').value || 2)));
   const fontSizeMm = Math.max(5, Math.min(26, Number($('batch-sign-size').value || 11)));
   const autoAssign = $('batch-sign-auto-assign').checked;
+  const replaceCanvas = $('batch-sign-replace').checked;
 
   if (autoAssign) {
     const pool = fontLibrary
@@ -1281,16 +1629,35 @@ $('batch-sign-generate-btn').addEventListener('click', () => {
           skewDeg: Number((((rr % 5) - 2) * 1.5).toFixed(1)),
           sizeScale: 1.0,
           tpsStrength: 0.38,
+          offsetXMm: 0,
+          offsetYMm: 0,
         });
       }
     }
   }
 
-  state.textBoxes = createA4MultiSignDemoBoxes(rawNames, { cols, fontSizeMm });
-  selectedBoxId = state.textBoxes[0]?.id || null;
-  renderSignerKvList();
-  enterFreeformMode({ preset: 'multisign', showNotice: false });
-  showToast(`已生成 A4 多签名排版：共 ${rawNames.length} 人`, 'success');
+  const { widthMm, heightMm } = resolvePaperDimensions(state.layout);
+  const newSignBoxes = createA4MultiSignDemoBoxes(rawNames, {
+    paperWidthMm: widthMm,
+    paperHeightMm: heightMm,
+    cols,
+    fontSizeMm,
+  });
+
+  if (replaceCanvas) {
+    state.elements = newSignBoxes;
+  } else {
+    state.elements = [...(state.elements || []), ...newSignBoxes];
+  }
+  selectedBoxId = newSignBoxes[0]?.id || null;
+  commitSnapshot();
+  refreshAllFontSelects();
+  syncRightInspector();
+  kvStudioDialog.close();
+  preview._needsInitialFit = true;
+  rebuildDocument({ resetPlayback: true });
+  updateFloatBarPosition();
+  showToast(`已生成 ${rawNames.length} 个签名组件并匹配 KV 字体`, 'success');
 });
 
 // ---- 机器参数绑定 ----
@@ -1349,7 +1716,7 @@ bindDeviceInput('offset-y', 'offsetY', Number);
 bindDeviceInput('flip-180', 'flip180', Boolean);
 bindDeviceInput('auto-set-origin', 'autoSetOrigin', Boolean);
 
-// ---- 画布工具与键盘微调 ----
+// ---- 画布缩放 / 回放与快捷键 ----
 $('toggle-travel').addEventListener('change', (e) => {
   state.showTravelPaths = e.target.checked;
   preview.setShowTravel(e.target.checked);
@@ -1376,13 +1743,34 @@ window.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-  // 自由文本框模式下方向键微调选中框位置
-  if (
-    state.layout.templateType === 'freeform' &&
-    selectedBoxId &&
-    ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)
-  ) {
-    const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    performUndo();
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && selectedBoxId) {
+    e.preventDefault();
+    duplicateBox(selectedBoxId);
+    return;
+  }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selectedBoxId) {
+    e.preventDefault();
+    deleteBox(selectedBoxId);
+    return;
+  }
+  if (e.key === 'Escape') {
+    closeInlineEditor();
+    if (selectedBoxId) {
+      selectedBoxId = null;
+      preview.setSelectedBoxId(null);
+      syncRightInspector();
+      updateFloatBarPosition();
+    }
+    return;
+  }
+
+  if (selectedBoxId && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    const box = findSelectedBox();
     if (box && !box.locked) {
       e.preventDefault();
       const step = e.altKey ? 0.1 : e.shiftKey ? 2 : 0.5;
@@ -1390,7 +1778,8 @@ window.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowRight') box.xMm = Math.round((box.xMm + step) * 10) / 10;
       if (e.key === 'ArrowUp') box.yMm = Math.round((box.yMm - step) * 10) / 10;
       if (e.key === 'ArrowDown') box.yMm = Math.round((box.yMm + step) * 10) / 10;
-      syncSelectedBoxInspectorValuesOnly(box);
+      syncElementGeometryInputsOnly(box);
+      updateFloatBarPosition();
       scheduleRebuild(80);
       return;
     }
@@ -1409,7 +1798,7 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// ---- 主题与弹窗按钮 ----
+// ---- 主题与顶部弹窗按钮 ----
 $('theme-toggle-btn').addEventListener('click', () => {
   state.theme = state.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = state.theme;
@@ -1421,14 +1810,6 @@ $('theme-toggle-btn').addEventListener('click', () => {
 $('open-fw-btn').addEventListener('click', () => fwDialog.open());
 $('open-esp-btn').addEventListener('click', () => espDialog.open());
 $('open-gcode-btn').addEventListener('click', () => gcodeDialog.open(currentGcodeResult, activePageIndex));
-$('open-recorder-btn').addEventListener('click', () => {
-  const box = (state.textBoxes || []).find((b) => b.id === selectedBoxId);
-  if (state.layout.templateType === 'freeform' && box?.text?.trim()) {
-    recorderDialog.openSignature(box.text.trim());
-  } else {
-    recorderDialog.openSignature('张三');
-  }
-});
 
 // ---- 设备连接与 Grbl 事件 ----
 $('connect-btn').addEventListener('click', async () => {
@@ -1689,5 +2070,5 @@ syncControlsFromState();
 loadBackgroundImage().then((url) => {
   if (url) applyBgDataUrl(url);
 });
-appendLog('sys', 'Grbl_ESP32 Web Writer 已启动（支持多签名 KV 字库、本地目录/GitHub 字体、收据自由套打与底图对齐）。');
+appendLog('sys', 'Grbl_ESP32 Form-Designer WYSIWYG 工作台已就绪（默认 A4 全页可编辑，支持组件拖放与签名 KV）。');
 rebuildDocument({ resetPlayback: true });

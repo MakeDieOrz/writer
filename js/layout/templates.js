@@ -60,143 +60,220 @@ export function resolvePaperDimensions(layoutConfig) {
 }
 
 /**
+ * 创建一个默认全页文本组件（支持自动分页）。
+ */
+export function createFullPageTextBox(text = '', options = {}) {
+  const paperW = Number(options.paperWidthMm || 210);
+  const paperH = Number(options.paperHeightMm || 297);
+  return {
+    id: 'el_fullpage',
+    kind: 'text',
+    name: '全页文本',
+    text,
+    xMm: 18,
+    yMm: 24,
+    widthMm: Math.max(40, paperW - 36),
+    heightMm: Math.max(40, paperH - 48),
+    fontId: 'auto',
+    fontSizeMm: 6.2,
+    charSpacingMm: 0.6,
+    lineHeightMm: 9.0,
+    offsetXMm: 0,
+    offsetYMm: 0,
+    skewDeg: 0,
+    tpsStrength: null,
+    align: 'left',
+    wrap: true,
+    firstLineIndent: true,
+    layoutStyle: 'flow',
+    compCellMm: 8,
+    compRowGapMm: 2.9,
+    compColGapMm: 0,
+    autoPaginate: true,
+    locked: false,
+    visible: true,
+  };
+}
+
+/**
+ * 创建一个默认全页作文方格组件（支持自动分页）。
+ */
+export function createCompositionPageBox(text = '', options = {}) {
+  const paperW = Number(options.paperWidthMm || 210);
+  const paperH = Number(options.paperHeightMm || 297);
+  return {
+    id: 'el_composition',
+    kind: 'text',
+    name: '作文方格',
+    text,
+    xMm: 18,
+    yMm: 22,
+    widthMm: Math.max(40, paperW - 36),
+    heightMm: Math.max(40, paperH - 45),
+    fontId: 'auto',
+    fontSizeMm: 6.2,
+    charSpacingMm: 0.6,
+    lineHeightMm: 10.9,
+    offsetXMm: 0,
+    offsetYMm: 0,
+    skewDeg: 0,
+    tpsStrength: null,
+    align: 'left',
+    wrap: true,
+    firstLineIndent: true,
+    layoutStyle: 'grid',
+    compCellMm: 8,
+    compRowGapMm: 2.9,
+    compColGapMm: 0,
+    autoPaginate: true,
+    locked: false,
+    visible: true,
+  };
+}
+
+/**
+ * 根据组件板类型生成一个可拖拽自由组件。
+ */
+export function createComponentTemplate(presetKind, xMm = 30, yMm = 30, extra = {}) {
+  const uid = `el_${presetKind}_${Date.now().toString(36).slice(-4)}_${Math.random().toString(36).slice(2, 4)}`;
+  const base = {
+    id: uid,
+    fontId: 'auto',
+    offsetXMm: 0,
+    offsetYMm: 0,
+    skewDeg: 0,
+    tpsStrength: null,
+    firstLineIndent: false,
+    layoutStyle: 'flow',
+    autoPaginate: false,
+    locked: false,
+    visible: true,
+  };
+
+  if (presetKind === 'signature') {
+    return {
+      ...base,
+      kind: 'signature',
+      name: extra.name || '签字区',
+      text: extra.signerName || '张三',
+      xMm: Math.round(xMm * 10) / 10,
+      yMm: Math.round(yMm * 10) / 10,
+      widthMm: 64,
+      heightMm: 18,
+      fontSizeMm: 11,
+      charSpacingMm: 0.9,
+      lineHeightMm: 14,
+      align: 'center',
+      wrap: false,
+    };
+  }
+
+  if (presetKind === 'rmb') {
+    return {
+      ...base,
+      kind: 'text',
+      subkind: 'rmb',
+      name: '人民币大写',
+      text: '壹仟贰佰捌拾元伍角整',
+      rmbAmount: '1280.50',
+      xMm: Math.round(xMm * 10) / 10,
+      yMm: Math.round(yMm * 10) / 10,
+      widthMm: 94,
+      heightMm: 10,
+      fontSizeMm: 4.8,
+      charSpacingMm: 0.5,
+      lineHeightMm: 7.5,
+      align: 'left',
+      wrap: false,
+    };
+  }
+
+  if (presetKind === 'date') {
+    return {
+      ...base,
+      kind: 'text',
+      name: '日期',
+      text: '2026-12-08',
+      xMm: Math.round(xMm * 10) / 10,
+      yMm: Math.round(yMm * 10) / 10,
+      widthMm: 42,
+      heightMm: 9,
+      fontSizeMm: 4.8,
+      charSpacingMm: 0.4,
+      lineHeightMm: 7,
+      align: 'center',
+      wrap: false,
+    };
+  }
+
+  if (presetKind === 'svg') {
+    return {
+      ...base,
+      kind: 'svg',
+      name: extra.name || 'SVG 矢量图',
+      text: '',
+      svgStrokes: extra.svgStrokes || [],
+      xMm: Math.round(xMm * 10) / 10,
+      yMm: Math.round(yMm * 10) / 10,
+      widthMm: Number(extra.widthMm || 60),
+      heightMm: Number(extra.heightMm || 60),
+      fontSizeMm: 6,
+      charSpacingMm: 0,
+      lineHeightMm: 6,
+      align: 'left',
+      wrap: false,
+    };
+  }
+
+  return {
+    ...base,
+    kind: 'text',
+    name: extra.name || '文本框',
+    text: extra.text || '双击直接编辑文本',
+    xMm: Math.round(xMm * 10) / 10,
+    yMm: Math.round(yMm * 10) / 10,
+    widthMm: 72,
+    heightMm: 16,
+    fontSizeMm: 5.5,
+    charSpacingMm: 0.5,
+    lineHeightMm: 8,
+    align: 'left',
+    wrap: true,
+  };
+}
+
+/**
  * 经典通用三联收据 (190 × 93 mm) 默认自由文本框模板。
  */
 export function createReceiptDemoBoxes() {
+  const mk = (overrides) => ({
+    kind: 'text',
+    fontId: 'auto',
+    offsetXMm: 0,
+    offsetYMm: 0,
+    skewDeg: 0,
+    tpsStrength: null,
+    firstLineIndent: false,
+    layoutStyle: 'flow',
+    autoPaginate: false,
+    locked: false,
+    visible: true,
+    ...overrides,
+  });
   return [
-    {
-      id: 'box_year',
-      name: '年',
-      text: '2026',
-      xMm: 116,
-      yMm: 15.5,
-      widthMm: 18,
-      heightMm: 8,
-      fontSizeMm: 4.8,
-      charSpacingMm: 0.4,
-      lineHeightMm: 6.5,
-      align: 'center',
-      wrap: false,
-      locked: false,
-      visible: true,
-    },
-    {
-      id: 'box_month',
-      name: '月',
-      text: '12',
-      xMm: 140,
-      yMm: 15.5,
-      widthMm: 12,
-      heightMm: 8,
-      fontSizeMm: 4.8,
-      charSpacingMm: 0.4,
-      lineHeightMm: 6.5,
-      align: 'center',
-      wrap: false,
-      locked: false,
-      visible: true,
-    },
-    {
-      id: 'box_day',
-      name: '日',
-      text: '08',
-      xMm: 157,
-      yMm: 15.5,
-      widthMm: 12,
-      heightMm: 8,
-      fontSizeMm: 4.8,
-      charSpacingMm: 0.4,
-      lineHeightMm: 6.5,
-      align: 'center',
-      wrap: false,
-      locked: false,
-      visible: true,
-    },
-    {
-      id: 'box_payer',
-      name: '交款单位',
-      text: '星辰科技有限公司',
-      xMm: 40,
-      yMm: 26.5,
-      widthMm: 130,
-      heightMm: 9,
-      fontSizeMm: 5.2,
-      charSpacingMm: 0.6,
-      lineHeightMm: 7.5,
-      align: 'left',
-      wrap: false,
-      locked: false,
-      visible: true,
-    },
-    {
-      id: 'box_reason',
-      name: '收款事由',
-      text: '软件技术服务费（第一期）',
-      xMm: 40,
-      yMm: 38.5,
-      widthMm: 130,
-      heightMm: 17,
-      fontSizeMm: 5.0,
-      charSpacingMm: 0.5,
-      lineHeightMm: 7.5,
-      align: 'left',
-      wrap: true,
-      locked: false,
-      visible: true,
-    },
-    {
-      id: 'box_rmb_upper',
-      name: '人民币大写',
-      text: '壹仟贰佰捌拾元伍角整',
-      xMm: 46,
-      yMm: 59.5,
-      widthMm: 92,
-      heightMm: 9,
-      fontSizeMm: 4.8,
-      charSpacingMm: 0.5,
-      lineHeightMm: 7.5,
-      align: 'left',
-      wrap: false,
-      locked: false,
-      visible: true,
-    },
-    {
-      id: 'box_rmb_lower',
-      name: '金额小写',
-      text: '1280.50',
-      xMm: 145,
-      yMm: 59.5,
-      widthMm: 35,
-      heightMm: 9,
-      fontSizeMm: 5.0,
-      charSpacingMm: 0.4,
-      lineHeightMm: 7.5,
-      align: 'left',
-      wrap: false,
-      locked: false,
-      visible: true,
-    },
-    {
-      id: 'box_payee',
-      name: '收款人',
-      text: '张明',
-      xMm: 134,
-      yMm: 75.5,
-      widthMm: 40,
-      heightMm: 9,
-      fontSizeMm: 5.2,
-      charSpacingMm: 0.8,
-      lineHeightMm: 7.5,
-      align: 'left',
-      wrap: false,
-      locked: false,
-      visible: true,
-    },
+    mk({ id: 'box_year', name: '年', text: '2026', xMm: 116, yMm: 15.5, widthMm: 18, heightMm: 8, fontSizeMm: 4.8, charSpacingMm: 0.4, lineHeightMm: 6.5, align: 'center', wrap: false }),
+    mk({ id: 'box_month', name: '月', text: '12', xMm: 140, yMm: 15.5, widthMm: 12, heightMm: 8, fontSizeMm: 4.8, charSpacingMm: 0.4, lineHeightMm: 6.5, align: 'center', wrap: false }),
+    mk({ id: 'box_day', name: '日', text: '08', xMm: 157, yMm: 15.5, widthMm: 12, heightMm: 8, fontSizeMm: 4.8, charSpacingMm: 0.4, lineHeightMm: 6.5, align: 'center', wrap: false }),
+    mk({ id: 'box_payer', name: '交款单位', text: '星辰科技有限公司', xMm: 40, yMm: 26.5, widthMm: 130, heightMm: 9, fontSizeMm: 5.2, charSpacingMm: 0.6, lineHeightMm: 7.5, align: 'left', wrap: false }),
+    mk({ id: 'box_reason', name: '收款事由', text: '软件技术服务费（第一期）', xMm: 40, yMm: 38.5, widthMm: 130, heightMm: 17, fontSizeMm: 5.0, charSpacingMm: 0.5, lineHeightMm: 7.5, align: 'left', wrap: true }),
+    mk({ id: 'box_rmb_upper', subkind: 'rmb', rmbAmount: '1280.50', name: '人民币大写', text: '壹仟贰佰捌拾元伍角整', xMm: 46, yMm: 59.5, widthMm: 92, heightMm: 9, fontSizeMm: 4.8, charSpacingMm: 0.5, lineHeightMm: 7.5, align: 'left', wrap: false }),
+    mk({ id: 'box_rmb_lower', name: '金额小写', text: '1280.50', xMm: 145, yMm: 59.5, widthMm: 35, heightMm: 9, fontSizeMm: 5.0, charSpacingMm: 0.4, lineHeightMm: 7.5, align: 'left', wrap: false }),
+    mk({ id: 'box_payee', kind: 'signature', name: '收款人签名', text: '张明', xMm: 134, yMm: 75.5, widthMm: 40, heightMm: 10, fontSizeMm: 5.5, charSpacingMm: 0.8, lineHeightMm: 7.5, align: 'left', wrap: false }),
   ];
 }
 
 /**
- * 在 A4 纸张上生成多签名网格排版（每个签名框默认 fontId: 'auto'，自动匹配签字人 KV 绑定字体）。
+ * 在 A4 纸张上生成多签名网格排版（每个签名组件默认 fontId: 'auto'，自动匹配签字人 KV 绑定字体）。
  */
 export function createA4MultiSignDemoBoxes(namesList, options = {}) {
   const names =
@@ -222,6 +299,7 @@ export function createA4MultiSignDemoBoxes(namesList, options = {}) {
     const c = idx % cols;
     return {
       id: `sign_${idx + 1}_${Date.now().toString(36).slice(-3)}`,
+      kind: 'signature',
       name: `签名 ${idx + 1}`,
       text: name,
       fontId: 'auto',
@@ -232,6 +310,13 @@ export function createA4MultiSignDemoBoxes(namesList, options = {}) {
       fontSizeMm,
       charSpacingMm: Math.round(fontSizeMm * 0.08 * 10) / 10,
       lineHeightMm: Math.round(fontSizeMm * 1.35 * 10) / 10,
+      offsetXMm: 0,
+      offsetYMm: 0,
+      skewDeg: 0,
+      tpsStrength: null,
+      firstLineIndent: false,
+      layoutStyle: 'flow',
+      autoPaginate: false,
       align: 'center',
       wrap: false,
       locked: false,
@@ -303,32 +388,32 @@ export function numberToChineseRmb(amount) {
 }
 
 /**
- * 构建当前模板用于画布渲染的参考线几何信息。
+ * 构建当前纸张用于画布渲染的底纹参考线几何信息（横线 / 方格 / 无底纹）。
  */
-export function buildPageGuides(layoutConfig, widthMm, heightMm) {
-  const tpl = layoutConfig.templateType || 'note';
-  const showGuides = layoutConfig.showGuides !== false;
+export function buildPageGuides(layoutConfig, widthMm, heightMm, elements = []) {
+  const style = layoutConfig.pageGuideStyle || (layoutConfig.templateType === 'composition' ? 'composition' : layoutConfig.templateType === 'note' ? 'ruled' : 'none');
+  const showGuides = layoutConfig.showGuides !== false && style !== 'none';
 
-  if (tpl === 'freeform') {
-    return {
-      type: 'freeform',
-      showGuides,
-    };
+  if (!showGuides) {
+    return { type: 'none', showGuides: false };
   }
 
-  if (tpl === 'composition') {
-    const rows = Math.max(1, Number(layoutConfig.compRows || 20));
-    const cols = Math.max(1, Number(layoutConfig.compCols || 20));
-    const cellW = Math.max(3, Number(layoutConfig.compCellWidthMm || 8));
-    const cellH = Math.max(3, Number(layoutConfig.compCellHeightMm || 8));
-    const rowGap = Math.max(0, Number(layoutConfig.compRowSpacingMm ?? 2.9));
-    const colGap = Math.max(0, Number(layoutConfig.compColSpacingMm ?? 0));
-    const marginLeft = Math.max(0, Number(layoutConfig.marginLeft ?? 15));
-    const marginTop = Math.max(0, Number(layoutConfig.marginTop ?? 20));
+  if (style === 'composition') {
+    const gridEl = (elements || []).find((e) => e?.layoutStyle === 'grid' && e.visible !== false);
+    const marginLeft = Number(gridEl?.xMm ?? layoutConfig.marginLeft ?? 18);
+    const marginTop = Number(gridEl?.yMm ?? layoutConfig.marginTop ?? 22);
+    const regionW = Number(gridEl?.widthMm ?? Math.max(40, widthMm - 36));
+    const regionH = Number(gridEl?.heightMm ?? Math.max(40, heightMm - 45));
+    const cellW = Math.max(4, Number(gridEl?.compCellMm ?? layoutConfig.compCellWidthMm ?? 8));
+    const cellH = cellW;
+    const rowGap = Math.max(0, Number(gridEl?.compRowGapMm ?? layoutConfig.compRowSpacingMm ?? 2.9));
+    const colGap = Math.max(0, Number(gridEl?.compColGapMm ?? layoutConfig.compColSpacingMm ?? 0));
+    const cols = Math.max(1, Math.floor((regionW + colGap) / (cellW + colGap)));
+    const rows = Math.max(1, Math.floor((regionH + rowGap) / (cellH + rowGap)));
 
     return {
       type: 'composition',
-      showGuides,
+      showGuides: true,
       rows,
       cols,
       cellW,
@@ -337,28 +422,25 @@ export function buildPageGuides(layoutConfig, widthMm, heightMm) {
       colGap,
       marginLeft,
       marginTop,
-      regionW: cols * cellW + Math.max(0, cols - 1) * colGap,
-      regionH: rows * cellH + Math.max(0, rows - 1) * rowGap,
     };
   }
 
-  const marginTop = Math.max(2, Number(layoutConfig.marginTop ?? 25));
-  const marginBottom = Math.max(2, Number(layoutConfig.marginBottom ?? 20));
-  const marginLeft = Math.max(2, Number(layoutConfig.marginLeft ?? 18));
-  const marginRight = Math.max(2, Number(layoutConfig.marginRight ?? 18));
-  const lineHeight = Math.max(4, Number(layoutConfig.lineHeightMm ?? 9));
+  const flowEl = (elements || []).find((e) => e?.autoPaginate && e.visible !== false);
+  const marginLeft = Number(flowEl?.xMm ?? layoutConfig.marginLeft ?? 18);
+  const marginRight = Math.max(2, widthMm - (marginLeft + Number(flowEl?.widthMm ?? widthMm - 36)));
+  const marginTop = Number(flowEl?.yMm ?? layoutConfig.marginTop ?? 24);
+  const marginBottom = Math.max(2, heightMm - (marginTop + Number(flowEl?.heightMm ?? heightMm - 48)));
+  const lineHeight = Math.max(4, Number(flowEl?.lineHeightMm ?? layoutConfig.lineHeightMm ?? 9));
 
   const lines = [];
-  if (tpl === 'note' && showGuides) {
-    const bottomLimit = heightMm - marginBottom;
-    for (let y = marginTop + lineHeight; y <= bottomLimit + 0.1; y += lineHeight) {
-      lines.push(y);
-    }
+  const bottomLimit = heightMm - marginBottom;
+  for (let y = marginTop + lineHeight; y <= bottomLimit + 0.1; y += lineHeight) {
+    lines.push(y);
   }
 
   return {
-    type: tpl,
-    showGuides,
+    type: 'ruled',
+    showGuides: true,
     marginTop,
     marginBottom,
     marginLeft,

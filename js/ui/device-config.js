@@ -1,7 +1,12 @@
 import { DIRECTION_PRESETS } from '../grbl/gcode.js';
-import { createReceiptDemoBoxes } from '../layout/templates.js';
+import {
+  createCompositionPageBox,
+  createFullPageTextBox,
+  createReceiptDemoBoxes,
+} from '../layout/templates.js';
 
 const STORAGE_KEY = 'grbl_esp32_web_writer_v1';
+const STATE_VERSION = 2;
 const ASSET_DB_NAME = 'GrblWriterAssetStore';
 const ASSET_DB_VERSION = 2;
 export const ASSET_STORE_NAME = 'assets';
@@ -9,10 +14,10 @@ export const FONT_STORE_NAME = 'fonts';
 const BG_ASSET_KEY = 'page_bg';
 
 export const DEFAULT_SIGNER_BINDINGS = [
-  { id: 'kv_1', key: '张三', fontId: 'web:hongleixingshu', useSignature: false, skewDeg: 3, sizeScale: 1.05, tpsStrength: 0.42 },
-  { id: 'kv_2', key: '李四', fontId: 'web:zhimangxing', useSignature: false, skewDeg: -2, sizeScale: 1.0, tpsStrength: 0.38 },
-  { id: 'kv_3', key: '王五', fontId: 'web:slideyouran', useSignature: false, skewDeg: 1.5, sizeScale: 0.96, tpsStrength: 0.32 },
-  { id: 'kv_4', key: '赵六', fontId: 'web:yozai', useSignature: false, skewDeg: 4, sizeScale: 1.0, tpsStrength: 0.4 },
+  { id: 'kv_1', key: '张三', fontId: 'web:hongleixingshu', useSignature: false, skewDeg: 3, sizeScale: 1.05, tpsStrength: 0.42, offsetXMm: 0, offsetYMm: 0 },
+  { id: 'kv_2', key: '李四', fontId: 'web:zhimangxing', useSignature: false, skewDeg: -2, sizeScale: 1.0, tpsStrength: 0.38, offsetXMm: 0, offsetYMm: 0 },
+  { id: 'kv_3', key: '王五', fontId: 'web:slideyouran', useSignature: false, skewDeg: 1.5, sizeScale: 0.96, tpsStrength: 0.32, offsetXMm: 0, offsetYMm: 0 },
+  { id: 'kv_4', key: '赵六', fontId: 'web:yozai', useSignature: false, skewDeg: 4, sizeScale: 1.0, tpsStrength: 0.4, offsetXMm: 0, offsetYMm: 0 },
 ];
 
 export const DEVICE_PRESETS = {
@@ -120,10 +125,11 @@ export const DEFAULT_LAYOUT_CONFIG = {
   customWidthMm: 210,
   customHeightMm: 297,
   landscape: false,
-  templateType: 'note',
+  pageGuideStyle: 'ruled', // 'none' | 'ruled' | 'composition'
   showGuides: true,
-  marginTop: 25,
-  marginBottom: 20,
+  showFrames: true,
+  marginTop: 24,
+  marginBottom: 24,
   marginLeft: 18,
   marginRight: 18,
   lineHeightMm: 9,
@@ -186,6 +192,27 @@ function migrateLegacyDefaultFontId(layout) {
   return 'medians:hanzi';
 }
 
+function normalizeElement(el) {
+  const name = String(el?.name || '');
+  const inferredKind = el?.kind || (name.includes('签名') || name.includes('收款人') ? 'signature' : 'text');
+  return {
+    kind: inferredKind,
+    subkind: el?.subkind || (name.includes('大写') ? 'rmb' : undefined),
+    fontId: el?.fontId || 'auto',
+    offsetXMm: Number(el?.offsetXMm || 0),
+    offsetYMm: Number(el?.offsetYMm || 0),
+    skewDeg: Number(el?.skewDeg || 0),
+    tpsStrength: el?.tpsStrength ?? null,
+    firstLineIndent: Boolean(el?.firstLineIndent),
+    layoutStyle: el?.layoutStyle || 'flow',
+    compCellMm: Number(el?.compCellMm || 8),
+    compRowGapMm: Number(el?.compRowGapMm ?? 2.9),
+    compColGapMm: Number(el?.compColGapMm ?? 0),
+    autoPaginate: Boolean(el?.autoPaginate),
+    ...el,
+  };
+}
+
 export function loadAppState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -193,16 +220,36 @@ export function loadAppState() {
       const parsed = JSON.parse(raw);
       const layout = { ...DEFAULT_LAYOUT_CONFIG, ...(parsed.layout || {}) };
       layout.defaultFontId = migrateLegacyDefaultFontId(parsed.layout || {});
+
+      let elements = null;
+      if (parsed.stateVersion === STATE_VERSION && Array.isArray(parsed.elements)) {
+        elements = parsed.elements.map(normalizeElement);
+      } else {
+        // v1 -> v2 自动迁移
+        const oldTpl = parsed.layout?.templateType;
+        if (oldTpl === 'freeform' && Array.isArray(parsed.textBoxes) && parsed.textBoxes.length > 0) {
+          elements = parsed.textBoxes.map(normalizeElement);
+          layout.pageGuideStyle = 'none';
+        } else if (oldTpl === 'composition') {
+          elements = [createCompositionPageBox(typeof parsed.text === 'string' ? parsed.text : SAMPLE_TEXT)];
+          layout.pageGuideStyle = 'composition';
+        } else {
+          elements = [createFullPageTextBox(typeof parsed.text === 'string' ? parsed.text : SAMPLE_TEXT)];
+          layout.pageGuideStyle = oldTpl === 'blank' ? 'none' : 'ruled';
+        }
+      }
+
+      if (!elements || elements.length === 0) {
+        elements = [createFullPageTextBox('')];
+      }
+
       return {
+        stateVersion: STATE_VERSION,
         theme: parsed.theme || 'light',
-        text: typeof parsed.text === 'string' ? parsed.text : SAMPLE_TEXT,
-        textBoxes:
-          Array.isArray(parsed.textBoxes) && parsed.textBoxes.length > 0
-            ? parsed.textBoxes
-            : createReceiptDemoBoxes(),
+        elements,
         signerBindings:
           Array.isArray(parsed.signerBindings)
-            ? parsed.signerBindings.map((b) => ({ ...b }))
+            ? parsed.signerBindings.map((b) => ({ offsetXMm: 0, offsetYMm: 0, ...b }))
             : DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
         background: { ...DEFAULT_BG_CONFIG, ...(parsed.background || {}) },
         devicePresetKey: parsed.devicePresetKey || 'grbl_esp32_stepper',
@@ -215,9 +262,9 @@ export function loadAppState() {
     // ignore corrupted local storage
   }
   return {
+    stateVersion: STATE_VERSION,
     theme: 'light',
-    text: SAMPLE_TEXT,
-    textBoxes: createReceiptDemoBoxes(),
+    elements: [createFullPageTextBox(SAMPLE_TEXT)],
     signerBindings: DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
     background: { ...DEFAULT_BG_CONFIG },
     devicePresetKey: 'grbl_esp32_stepper',
@@ -232,9 +279,9 @@ export function saveAppState(state) {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
+        stateVersion: STATE_VERSION,
         theme: state.theme,
-        text: state.text,
-        textBoxes: state.textBoxes,
+        elements: state.elements,
         signerBindings: state.signerBindings,
         background: state.background,
         devicePresetKey: state.devicePresetKey,
@@ -331,28 +378,38 @@ export async function clearBackgroundImage() {
   });
 }
 
-// ---- 收据模板 JSON 导出 / 导入 ----
+// ---- 模板 / 页面 JSON 导出 / 导入 ----
 
 export function exportReceiptTemplateJson(state, bgDataUrl) {
   const payload = {
-    format: 'grbl-writer-receipt-template-v1',
+    format: 'grbl-writer-form-template-v2',
     paperPreset: state.layout.paperPreset,
     customWidthMm: state.layout.customWidthMm,
     customHeightMm: state.layout.customHeightMm,
     landscape: state.layout.landscape,
+    pageGuideStyle: state.layout.pageGuideStyle,
     background: state.background,
     backgroundImageDataUrl: bgDataUrl || null,
-    textBoxes: state.textBoxes || [],
+    elements: state.elements || [],
+    signerBindings: state.signerBindings || [],
   };
   return JSON.stringify(payload, null, 2);
 }
 
 export function parseReceiptTemplateJson(jsonText) {
   const data = JSON.parse(jsonText);
-  if (!data || !Array.isArray(data.textBoxes)) {
-    throw new Error('无效的收据模板 JSON：缺少 textBoxes 字段');
+  const rawEls = Array.isArray(data?.elements)
+    ? data.elements
+    : Array.isArray(data?.textBoxes)
+      ? data.textBoxes
+      : null;
+  if (!rawEls) {
+    throw new Error('无效的模板 JSON：缺少 elements 或 textBoxes 字段');
   }
-  return data;
+  return {
+    ...data,
+    elements: rawEls.map(normalizeElement),
+  };
 }
 
 export function exportSignerBindingsJson(bindings, signaturesObj = {}) {

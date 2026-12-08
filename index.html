@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Grbl_ESP32 Web Writer — 收据套打 · 多签名KV字库 · 写字机控制台</title>
+  <title>Grbl_ESP32 Web Writer — 所见即所得表单设计器 · 签名 KV 字库 · 写字机控制台</title>
   <link
     rel="icon"
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EG%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261208r3" />
+  <link rel="stylesheet" href="./css/style.css?v=20261208r4" />
 </head>
 <body>
   <!-- 顶部主控制栏 -->
@@ -19,7 +19,7 @@
         <span class="brand-badge">G</span>
         <div>
           <h1 class="brand-title">Grbl_ESP32 Web Writer</h1>
-          <p class="brand-sub">收据自由套打 · 仿手写 TPS 形变 · Grbl_ESP32 控制端</p>
+          <p class="brand-sub">所见即所得表单画布 · 签字 KV 组件库 · Grbl_ESP32 控制端</p>
         </div>
       </div>
 
@@ -64,605 +64,118 @@
     </div>
   </header>
 
-  <!-- 三栏工作台 -->
+  <!-- 三栏所见即所得表单设计工作台 -->
   <main class="workbench">
-    <!-- 左栏：内容/收据文本框、底图模板、字体、纸张、机器与抬笔 -->
+    <!-- 左栏：组件面板 + 页面模板 + 字库/KV/签名入口 -->
     <aside class="panel panel-left">
-      <div class="panel-tabs">
-        <button type="button" class="tab-btn active" data-left-tab="typeset">排版套打</button>
-        <button type="button" class="tab-btn" data-left-tab="fonts">字库与签名</button>
-        <button type="button" class="tab-btn" data-left-tab="machine">机器设置</button>
-      </div>
-
-      <!-- Tab 1: 排版与套打 -->
-      <div class="panel-body" data-left-panel="typeset">
-        <!-- 场景快捷切换分段栏 -->
-        <div class="scene-bar">
-          <button id="quick-receipt-btn" type="button" class="btn btn-xs btn-primary" title="一键切换 190×93mm 三联收据套打模式">🧾 三联收据</button>
-          <button id="quick-multisign-btn" type="button" class="btn btn-xs btn-ghost" title="一键生成 A4 多签字人 KV 混排模板">✍️ A4多签名</button>
-          <button id="quick-note-btn" type="button" class="btn btn-xs btn-ghost" title="切换到常规 A4 横线文本排版">📝 长文本</button>
-        </div>
+      <div class="panel-body">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">组件面板（拖到画布）</span>
+          </div>
+          <div class="palette-grid">
+            <button type="button" class="palette-item" draggable="true" data-comp-kind="text" title="拖拽到画布任意位置，或单击添加">
+              <span class="palette-ico">📝</span>
+              <span>文本框</span>
+            </button>
+            <button type="button" class="palette-item palette-sig" draggable="true" data-comp-kind="signature" title="自动匹配签字人 KV 字体/连笔签名">
+              <span class="palette-ico">✍️</span>
+              <span>签名组件</span>
+            </button>
+            <button type="button" class="palette-item" draggable="true" data-comp-kind="rmb" title="自动转换中文人民币大写">
+              <span class="palette-ico">💰</span>
+              <span>金额大写</span>
+            </button>
+            <button type="button" class="palette-item" draggable="true" data-comp-kind="date" title="快速日期字段框">
+              <span class="palette-ico">📅</span>
+              <span>日期框</span>
+            </button>
+            <button type="button" class="palette-item palette-full" draggable="true" data-comp-kind="svg" title="添加矢量 SVG 图形组件">
+              <span class="palette-ico">🖼️</span>
+              <span>导入矢量 SVG 组件</span>
+            </button>
+          </div>
+          <input id="import-svg-input" type="file" accept=".svg,image/svg+xml" hidden />
+          <div class="helper-text">提示：可直接拖拽组件到纸面定位，或在纸面上双击任意文本直接输入。</div>
+        </section>
 
         <section class="card">
           <div class="card-head">
-            <span class="card-title">模板与纸张</span>
-            <div class="card-actions">
-              <label class="checkbox-inline">
-                <input id="show-guides" type="checkbox" checked />
-                <span>参考框</span>
-              </label>
-            </div>
+            <span class="card-title">页面预设</span>
           </div>
-
-          <div class="form-grid two-col">
-            <label class="field">
-              <span>排版模式</span>
-              <select id="template-type">
-                <option value="freeform">收据 / 自由文本框 (PPT模式)</option>
-                <option value="note">横线笔记纸</option>
-                <option value="composition">作文方格纸</option>
-                <option value="blank">空白自由排版</option>
-                <option value="svg">SVG 矢量绘图</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>纸张尺寸</span>
-              <select id="paper-preset">
-                <option value="A4">A4 (210×297)</option>
-                <option value="A5">A5 (148×210)</option>
-                <option value="B5">B5 (176×250)</option>
-                <option value="A3">A3 (297×420)</option>
-                <option value="RECEIPT_STD">三联收据 (190×93)</option>
-                <option value="RECEIPT_WIDE">大号收据 (210×100)</option>
-                <option value="CUSTOM">自定义 (mm)</option>
-              </select>
-            </label>
-          </div>
-
-          <div id="custom-paper-row" class="form-grid two-col hidden">
-            <label class="field">
-              <span>纸宽 (mm)</span>
-              <input id="paper-custom-w" type="number" min="30" max="1200" step="1" value="210" />
-            </label>
-            <label class="field">
-              <span>纸高 (mm)</span>
-              <input id="paper-custom-h" type="number" min="30" max="1200" step="1" value="297" />
-            </label>
-          </div>
-
-          <div class="form-row-checks">
-            <label class="checkbox-inline">
-              <input id="paper-landscape" type="checkbox" />
-              <span>横向纸张</span>
-            </label>
-            <label id="indent-check-wrap" class="checkbox-inline">
-              <input id="first-line-indent" type="checkbox" checked />
-              <span>段首缩进两格</span>
-            </label>
-          </div>
-
-          <!-- 常规长文本排版参数 -->
-          <div id="flow-layout-fields" class="form-grid two-col">
-            <label class="field">
-              <span>字号 (mm)</span>
-              <input id="font-size-mm" type="number" min="2.5" max="60" step="0.2" value="6.2" />
-            </label>
-            <label class="field">
-              <span>行高 (mm)</span>
-              <input id="line-height-mm" type="number" min="4" max="80" step="0.5" value="9" />
-            </label>
-            <label class="field">
-              <span>字间距 (mm)</span>
-              <input id="char-spacing-mm" type="number" min="-2" max="20" step="0.1" value="0.6" />
-            </label>
-            <label class="field">
-              <span>对齐方式</span>
-              <select id="text-align">
-                <option value="left">左对齐</option>
-                <option value="center">居中对齐</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>上边距 (mm)</span>
-              <input id="margin-top" type="number" min="0" max="150" step="1" value="25" />
-            </label>
-            <label class="field">
-              <span>下边距 (mm)</span>
-              <input id="margin-bottom" type="number" min="0" max="150" step="1" value="20" />
-            </label>
-            <label class="field">
-              <span>左边距 (mm)</span>
-              <input id="margin-left" type="number" min="0" max="150" step="1" value="18" />
-            </label>
-            <label class="field">
-              <span>右边距 (mm)</span>
-              <input id="margin-right" type="number" min="0" max="150" step="1" value="18" />
-            </label>
-          </div>
-
-          <!-- 作文格专属参数 -->
-          <div id="comp-layout-fields" class="form-grid two-col hidden">
-            <label class="field">
-              <span>行数</span>
-              <input id="comp-rows" type="number" min="1" max="80" step="1" value="20" />
-            </label>
-            <label class="field">
-              <span>列数</span>
-              <input id="comp-cols" type="number" min="1" max="80" step="1" value="20" />
-            </label>
-            <label class="field">
-              <span>格宽 (mm)</span>
-              <input id="comp-cell-w" type="number" min="3" max="40" step="0.2" value="8" />
-            </label>
-            <label class="field">
-              <span>格高 (mm)</span>
-              <input id="comp-cell-h" type="number" min="3" max="40" step="0.2" value="8" />
-            </label>
-            <label class="field">
-              <span>行间隙 (mm)</span>
-              <input id="comp-row-gap" type="number" min="0" max="20" step="0.1" value="2.9" />
-            </label>
-            <label class="field">
-              <span>列间隙 (mm)</span>
-              <input id="comp-col-gap" type="number" min="0" max="20" step="0.1" value="0" />
-            </label>
-          </div>
-
-          <!-- SVG 排版参数 -->
-          <div id="svg-layout-fields" class="form-grid two-col hidden">
-            <label class="field">
-              <span>X 偏移 (mm)</span>
-              <input id="svg-offset-x" type="number" step="1" value="20" />
-            </label>
-            <label class="field">
-              <span>Y 偏移 (mm)</span>
-              <input id="svg-offset-y" type="number" step="1" value="25" />
-            </label>
-            <label class="field">
-              <span>缩放比例</span>
-              <input id="svg-scale" type="number" min="0.05" max="10" step="0.05" value="1" />
-            </label>
-          </div>
-        </section>
-
-        <!-- 自由文本框 / 收据套打面板（freeform 模式下显示） -->
-        <section id="freeform-panel" class="card hidden">
-          <div class="card-head">
-            <span class="card-title">自由文本框（收据 / 多签名）</span>
-            <div class="card-actions">
-              <button id="add-box-btn" type="button" class="btn btn-xs btn-primary">+ 新建框</button>
-              <button id="demo-receipt-btn" type="button" class="btn btn-xs btn-ghost">收据示例</button>
-            </div>
-          </div>
-
-          <div class="inline-row wrap-row">
-            <button id="lock-all-boxes-btn" type="button" class="btn btn-xs btn-ghost">锁定全部</button>
-            <button id="export-tpl-btn" type="button" class="btn btn-xs btn-ghost">导出模板</button>
-            <label class="btn btn-xs btn-ghost file-btn">
-              导入模板
-              <input id="import-tpl-input" type="file" accept=".json,application/json" hidden />
-            </label>
-            <button id="go-kv-tab-btn" type="button" class="btn btn-xs btn-ghost" title="跳转到签字人 KV 与批量多签名">👤 签字KV</button>
-          </div>
-
-          <!-- 快捷填单列表 -->
-          <div id="textbox-list" class="textbox-list"></div>
-
-          <!-- 金额转中文大写小工具 -->
-          <div class="rmb-helper">
-            <input id="rmb-input" type="number" step="0.01" min="0" class="input-xs mono" placeholder="输入金额如 1280.5" style="flex:1" />
-            <button id="rmb-convert-btn" type="button" class="btn btn-xs btn-ghost">转大写填入</button>
-          </div>
-
-          <!-- 当前选中文本框精确属性 -->
-          <div id="textbox-inspector" class="box-inspector hidden">
-            <div class="card-head">
-              <span class="helper-text" style="font-weight:700">选中框属性（支持画布拖拽与方向键微调）</span>
-              <button id="box-delete-btn" type="button" class="btn btn-xs btn-danger">删除</button>
-            </div>
-            <div class="form-grid two-col">
-              <label class="field">
-                <span>字段名</span>
-                <input id="box-name" type="text" />
-              </label>
-              <label class="field">
-                <span>对齐</span>
-                <select id="box-align">
-                  <option value="left">左对齐</option>
-                  <option value="center">居中</option>
-                  <option value="right">右对齐</option>
-                </select>
-              </label>
-              <label class="field full-span">
-                <span>文本内容</span>
-                <textarea id="box-text" rows="2"></textarea>
-              </label>
-              <label class="field full-span">
-                <span>独立字体 / 签名绑定</span>
-                <select id="box-font-id"></select>
-              </label>
-              <div id="box-resolved-font-hint" class="resolved-pill full-span"></div>
-              <label class="field">
-                <span>X (mm)</span>
-                <input id="box-x" type="number" step="0.5" />
-              </label>
-              <label class="field">
-                <span>Y (mm)</span>
-                <input id="box-y" type="number" step="0.5" />
-              </label>
-              <label class="field">
-                <span>宽度 (mm)</span>
-                <input id="box-w" type="number" min="6" step="0.5" />
-              </label>
-              <label class="field">
-                <span>高度 (mm)</span>
-                <input id="box-h" type="number" min="4" step="0.5" />
-              </label>
-              <label class="field">
-                <span>字号 (mm)</span>
-                <input id="box-fontsize" type="number" min="2" max="40" step="0.2" />
-              </label>
-              <label class="field">
-                <span>字距 (mm)</span>
-                <input id="box-spacing" type="number" min="-1" max="15" step="0.1" />
-              </label>
-              <label class="field">
-                <span>行高 (mm)</span>
-                <input id="box-lineheight" type="number" min="3" max="50" step="0.5" />
-              </label>
-            </div>
-            <div class="form-row-checks">
-              <label class="checkbox-inline">
-                <input id="box-wrap" type="checkbox" checked />
-                <span>自动换行</span>
-              </label>
-              <label class="checkbox-inline">
-                <input id="box-locked" type="checkbox" />
-                <span>锁定位置</span>
-              </label>
-              <label class="checkbox-inline">
-                <input id="box-visible" type="checkbox" checked />
-                <span>参与书写</span>
-              </label>
-            </div>
-          </div>
-        </section>
-
-        <!-- 普通文本输入卡片（非 freeform 时显示） -->
-        <section id="text-editor-card" class="card">
-          <div class="card-head">
-            <span class="card-title">书写内容</span>
-            <div class="card-actions">
-              <label class="btn btn-xs btn-ghost file-btn" title="导入 SVG 矢量图进行绘制">
-                导入 SVG
-                <input id="import-svg-input" type="file" accept=".svg,image/svg+xml" hidden />
-              </label>
-              <label class="btn btn-xs btn-ghost file-btn" title="导入外部 .gcode / .nc 文件到画布预览并发送">
-                导入 G-code
-                <input id="import-gcode-input" type="file" accept=".gcode,.gco,.g,.nc,.ngc,.tap,.txt" hidden />
-              </label>
-            </div>
-          </div>
-
-          <textarea id="text-input" class="text-editor" rows="5" placeholder="输入需要书写的中文、英文或标点..."></textarea>
-          <div id="font-load-status" class="helper-text">汉字笔画按需自动加载并缓存到浏览器</div>
-          <div id="external-mode-banner" class="banner hidden">
-            <span id="external-mode-label">当前为外部导入预览模式</span>
-            <button id="exit-external-btn" type="button" class="btn btn-xs btn-ghost">返回文本排版</button>
-          </div>
-        </section>
-
-        <!-- 页面背景底图模板（全模式可用，收据对齐神器） -->
-        <section id="bg-template-card" class="card">
-          <div class="card-head">
-            <span class="card-title">页面背景底图（对齐参考）</span>
-            <div class="card-actions">
-              <label class="btn btn-xs btn-ghost file-btn" title="也可直接将图片拖拽到右侧画布上">
-                上传底图
-                <input id="import-bg-input" type="file" accept="image/*" hidden />
-              </label>
-              <button id="bg-clear-btn" type="button" class="btn btn-xs btn-ghost">清除</button>
-            </div>
-          </div>
-          <div class="form-row-checks">
-            <label class="checkbox-inline">
-              <input id="bg-visible" type="checkbox" checked />
-              <span>显示底图</span>
-            </label>
-            <label class="field" style="flex:1">
-              <span>透明度 (<span id="val-bg-opacity">55%</span>)</span>
-              <input id="bg-opacity" type="range" min="0.05" max="1" step="0.05" value="0.55" />
-            </label>
-          </div>
-          <div class="form-grid two-col">
-            <label class="field">
-              <span>铺满方式</span>
-              <select id="bg-fit-mode">
-                <option value="stretch">拉伸铺满纸张</option>
-                <option value="contain">保持比例居中</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>缩放倍率</span>
-              <input id="bg-scale" type="number" min="0.2" max="3" step="0.02" value="1" />
-            </label>
-            <label class="field">
-              <span>底图 X 偏移 (mm)</span>
-              <input id="bg-offset-x" type="number" step="0.5" value="0" />
-            </label>
-            <label class="field">
-              <span>底图 Y 偏移 (mm)</span>
-              <input id="bg-offset-y" type="number" step="0.5" value="0" />
-            </label>
-          </div>
-          <div class="helper-text">可上传收据拍照/扫描图或直接拖入画布，仅作对齐参考，不会输出 G-code。</div>
-        </section>
-
-        <!-- 仿手写形变（TPS + 曲线平滑） & 快捷字库入口 -->
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title">手写自然度（TPS 形变）</span>
-            <div class="card-actions">
-              <button id="open-font-studio-shortcut-btn" type="button" class="btn btn-xs btn-ghost">📚 字体库</button>
-              <button id="reroll-seed-btn" type="button" class="btn btn-xs btn-ghost">重随机</button>
-            </div>
-          </div>
-          <div id="typeset-font-status" class="helper-text">默认字体：<span id="val-default-font-name" style="font-weight:600">规范汉字中线</span></div>
-          <div class="form-row-checks">
-            <label class="checkbox-inline">
-              <input id="stroke-smooth" type="checkbox" checked />
-              <span>Catmull-Rom 笔画圆滑</span>
-            </label>
-          </div>
-          <div class="form-grid two-col">
-            <label class="field">
-              <span>TPS 骨架形变 (<span id="val-tps-strength">35%</span>)</span>
-              <input id="tps-strength" type="range" min="0" max="1" step="0.05" value="0.35" />
-            </label>
-            <label class="field">
-              <span>字号与笔画微变 (<span id="val-size-jitter">4%</span>)</span>
-              <input id="size-jitter" type="range" min="0" max="0.2" step="0.01" value="0.04" />
-            </label>
-            <label class="field">
-              <span>倾角抖动 (<span id="val-angle-jitter">1.8°</span>)</span>
-              <input id="angle-jitter" type="range" min="0" max="10" step="0.2" value="1.8" />
-            </label>
-            <label class="field">
-              <span>基线起伏 (<span id="val-baseline-jitter">0.25mm</span>)</span>
-              <input id="baseline-jitter" type="range" min="0" max="2" step="0.05" value="0.25" />
-            </label>
-            <label class="field full-span">
-              <span>笔迹微颤 (<span id="val-stroke-noise">0.05mm</span>)</span>
-              <input id="stroke-noise" type="range" min="0" max="0.3" step="0.01" value="0.05" />
-            </label>
-          </div>
-        </section>
-      </div>
-
-      <!-- Tab 2: 字库管理与签字人 KV 映射 -->
-      <div class="panel-body hidden" data-left-panel="fonts">
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title">全局字库与个人签名</span>
-            <button id="open-font-studio-btn" type="button" class="btn btn-xs btn-primary">📚 管理字体库</button>
-          </div>
-          <div class="form-grid">
-            <label class="field">
-              <span>页面全局默认字体（未单独绑定时使用）</span>
-              <select id="global-font-select"></select>
-            </label>
-            <div id="font-pool-summary" class="resolved-pill">内置 17 款字体 · 支持本地目录与 GitHub 仓库</div>
-            <label class="checkbox-inline">
-              <input id="use-personal-glyphs" type="checkbox" checked />
-              <span>优先使用录制的单字覆盖 (<span id="personal-glyph-count">0</span>字)</span>
-            </label>
-          </div>
-          <div class="inline-row wrap-row">
-            <button id="open-recorder-btn" type="button" class="btn btn-sm btn-ghost" style="flex:1">✍️ 录制连笔签名 / 单字</button>
-          </div>
-        </section>
-
-        <!-- 签字人 KV 映射表 -->
-        <section id="signer-kv-card" class="card">
-          <div class="card-head">
-            <span class="card-title">签字人 KV 字体映射（A → 甲字体）</span>
-            <div class="card-actions">
-              <button id="demo-kv-btn" type="button" class="btn btn-xs btn-ghost">示例</button>
-              <button id="export-kv-btn" type="button" class="btn btn-xs btn-ghost">导出</button>
-              <label class="btn btn-xs btn-ghost file-btn">
-                导入
-                <input id="import-kv-input" type="file" accept=".json,application/json" hidden />
-              </label>
-            </div>
-          </div>
-
-          <div class="kv-add-bar">
-            <input id="kv-add-key" type="text" class="input-sm" placeholder="姓名如 陈晨" />
-            <select id="kv-add-font" class="select-sm"></select>
-            <button id="kv-add-btn" type="button" class="btn btn-xs btn-primary">+ 绑定</button>
-          </div>
-
-          <div id="signer-kv-list" class="kv-list"></div>
-          <div class="helper-text">当自由文本框内容等于左侧姓名且绑定为“自动”时，自动套用对应字体、倾角或已录制的连笔签名。</div>
-        </section>
-
-        <!-- A4 批量多签名排版生成器 -->
-        <section id="batch-sign-card" class="card">
-          <div class="card-head">
-            <span class="card-title">⚡ A4 批量多签名生成器</span>
-          </div>
-          <label class="field">
-            <span>每行输入一个签字人姓名</span>
-            <textarea id="batch-sign-names" rows="4" placeholder="每行一个名字...">张三
-李四
-王五
-赵六
-钱七
-孙八
-周九
-吴十</textarea>
-          </label>
-          <div class="form-grid two-col">
-            <label class="field">
-              <span>每行列数</span>
-              <select id="batch-sign-cols">
-                <option value="1">1 列</option>
-                <option value="2" selected>2 列</option>
-                <option value="3">3 列</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>签名字号 (mm)</span>
-              <input id="batch-sign-size" type="number" min="5" max="26" step="0.5" value="11" />
-            </label>
-          </div>
-          <label class="checkbox-inline">
-            <input id="batch-sign-auto-assign" type="checkbox" checked />
-            <span>未绑定的人名自动分配不同手写字体到 KV</span>
-          </label>
-          <button id="batch-sign-generate-btn" type="button" class="btn btn-sm btn-primary">⚡ 生成 A4 多签名排版</button>
-        </section>
-      </div>
-
-      <!-- Tab 3: 机器与抬笔配置 -->
-      <div class="panel-body hidden" data-left-panel="machine">
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title">机器预设</span>
-          </div>
-          <div class="form-grid">
-            <label class="field">
-              <span>快速预设模板</span>
-              <select id="device-preset">
-                <option value="grbl_esp32_stepper">通用 Grbl_ESP32（步进 Z 轴）</option>
-                <option value="grbl_esp32_servo">通用 Grbl_ESP32（舵机 / 电磁铁 M3）</option>
-                <option value="chixie_esp32_compat">炽写 ESP32 兼容预设</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>串口流控发送模式</span>
-              <select id="send-mode">
-                <option value="buffered">128B 缓冲流控 (速度快，推荐)</option>
-                <option value="sequential_ack">逐条等待 ok (稳妥)</option>
-              </select>
-            </label>
+          <div class="preset-list">
+            <button id="preset-fullpage-btn" type="button" class="btn btn-sm btn-ghost preset-btn">📄 A4 全页文本（默认）</button>
+            <button id="quick-receipt-btn" type="button" class="btn btn-sm btn-ghost preset-btn">🧾 三联收据 (190×93)</button>
+            <button id="quick-multisign-btn" type="button" class="btn btn-sm btn-ghost preset-btn">✍️ A4 多签名表格</button>
+            <button id="preset-comp-btn" type="button" class="btn btn-sm btn-ghost preset-btn">📖 A4 作文方格</button>
+            <button id="preset-clear-btn" type="button" class="btn btn-sm btn-ghost preset-btn">🧹 清空画布</button>
           </div>
         </section>
 
         <section class="card">
           <div class="card-head">
-            <span class="card-title">抬笔 / 落笔机构</span>
+            <span class="card-title">字库与签字 KV 中心</span>
           </div>
-          <div class="form-grid two-col">
-            <label class="field full-span">
-              <span>机构类型</span>
-              <select id="pen-type">
-                <option value="stepper">步进电机 Z 轴 (G1 G90 Z...)</option>
-                <option value="servo">舵机 / 电磁铁 / 激光 (M3 S...)</option>
-                <option value="custom">自定义抬落笔 G-code</option>
-              </select>
-            </label>
-            <label class="field">
-              <span id="lbl-pen-up">抬笔值 (Z)</span>
-              <input id="pen-up-val" type="number" step="0.1" value="0" />
-            </label>
-            <label class="field">
-              <span id="lbl-pen-down">落笔值 (Z)</span>
-              <input id="pen-down-val" type="number" step="0.1" value="-2" />
-            </label>
-            <label class="field">
-              <span>抬落笔速度 (mm/min)</span>
-              <input id="pen-speed" type="number" min="100" max="20000" step="100" value="7000" />
-            </label>
-            <label class="field">
-              <span>落/抬笔停顿 (秒 G4 P)</span>
-              <input id="pause-time" type="number" min="0" max="3" step="0.02" value="0" />
-            </label>
-          </div>
-          <div id="custom-pen-fields" class="form-grid hidden">
-            <label class="field">
-              <span>自定义抬笔指令</span>
-              <textarea id="custom-pen-up" rows="2" class="mono"></textarea>
-            </label>
-            <label class="field">
-              <span>自定义落笔指令</span>
-              <textarea id="custom-pen-down" rows="2" class="mono"></textarea>
-            </label>
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title">运动速度与坐标系映射</span>
-          </div>
-          <div class="form-grid two-col">
-            <label class="field">
-              <span>书写速度 (mm/min)</span>
-              <input id="write-speed" type="number" min="200" max="30000" step="100" value="8000" />
-            </label>
-            <label class="field">
-              <span>空驶速度 (mm/min)</span>
-              <input id="travel-speed" type="number" min="200" max="30000" step="100" value="10000" />
-            </label>
-            <label class="field full-span">
-              <span>纸面方向映射</span>
-              <select id="direction-preset">
-                <option value="vertical_down_neg">竖向（默认：X+向右，Y-向下）</option>
-                <option value="vertical_all_pos">竖向（象限正：X+向右，Y+向下）</option>
-                <option value="vertical_flipped">竖向翻转（X-向右，Y+向下）</option>
-                <option value="horizontal">横向（Y-向右，X-向下）</option>
-                <option value="horizontal_pos">横向翻转（Y+向右，X+向下）</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>原点位置</span>
-              <select id="origin-corner">
-                <option value="top-left">纸张左上角</option>
-                <option value="bottom-left">纸张左下角</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>写完归位位置</span>
-              <select id="write-done-pos">
-                <option value="origin">回到原点 (0,0)</option>
-                <option value="origin_left_20">原点左移 20mm</option>
-                <option value="none">停在结束点</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>X 整体偏移 (mm)</span>
-              <input id="offset-x" type="number" step="0.5" value="0" />
-            </label>
-            <label class="field">
-              <span>Y 整体偏移 (mm)</span>
-              <input id="offset-y" type="number" step="0.5" value="0" />
-            </label>
-          </div>
-          <div class="form-row-checks">
-            <label class="checkbox-inline">
-              <input id="flip-180" type="checkbox" />
-              <span>纸面旋转 180°</span>
-            </label>
-            <label class="checkbox-inline">
-              <input id="auto-set-origin" type="checkbox" />
-              <span>开始自动设原点 (G92)</span>
+          <div class="preset-list">
+            <button id="open-kv-studio-btn" type="button" class="btn btn-sm btn-primary preset-btn">
+              <span>👤 签字人 KV 库</span>
+              <span id="kv-count-badge" class="pill-count">4</span>
+            </button>
+            <button id="open-font-studio-btn" type="button" class="btn btn-sm btn-ghost preset-btn">
+              <span>📚 手写字体库</span>
+              <span id="font-count-badge" class="pill-count">17</span>
+            </button>
+            <button id="open-recorder-btn" type="button" class="btn btn-sm btn-ghost preset-btn">✍️ 录制连笔签名</button>
+            <label class="btn btn-sm btn-ghost file-btn preset-btn">
+              <span>📥 导入外部 G-code</span>
+              <input id="import-gcode-input" type="file" accept=".gcode,.gco,.g,.nc,.ngc,.tap,.txt" hidden />
             </label>
           </div>
         </section>
       </div>
     </aside>
 
-    <!-- 中栏：多页切换 + 高分屏画布 + 路径回放 -->
+    <!-- 中栏：核心所见即所得画布舞台 -->
     <section class="canvas-stage">
       <div class="stage-toolbar">
-        <div id="page-tabs" class="page-tabs">
-          <button type="button" class="page-tab active">第 1 页</button>
+        <div class="toolbar-group">
+          <div id="page-tabs" class="page-tabs">
+            <button type="button" class="page-tab active">第 1 页</button>
+          </div>
+          <select id="paper-preset" class="select-xs" title="纸张尺寸">
+            <option value="A4">A4 (210×297)</option>
+            <option value="A5">A5 (148×210)</option>
+            <option value="B5">B5 (176×250)</option>
+            <option value="A3">A3 (297×420)</option>
+            <option value="RECEIPT_STD">三联收据 (190×93)</option>
+            <option value="RECEIPT_WIDE">大号收据 (210×100)</option>
+            <option value="CUSTOM">自定义 (mm)</option>
+          </select>
+          <label class="checkbox-inline compact-check" title="横向放置纸张">
+            <input id="paper-landscape" type="checkbox" />
+            <span>横向</span>
+          </label>
+          <select id="page-guide-style" class="select-xs" title="页面底纹参考线">
+            <option value="ruled">横线底纹</option>
+            <option value="composition">方格底纹</option>
+            <option value="none">无底纹</option>
+          </select>
+          <label class="checkbox-inline compact-check" title="显示组件虚线边框">
+            <input id="toggle-frames" type="checkbox" checked />
+            <span>显示框</span>
+          </label>
         </div>
 
         <div class="stage-tools">
-          <label class="checkbox-inline">
+          <button id="undo-btn" type="button" class="btn btn-xs btn-ghost" title="撤销上一步 (Ctrl/Cmd+Z)" disabled>↩ 撤销</button>
+          <button id="export-tpl-btn" type="button" class="btn btn-xs btn-ghost" title="导出表单模板 JSON">导出</button>
+          <label class="btn btn-xs btn-ghost file-btn" title="导入表单模板 JSON">
+            导入
+            <input id="import-tpl-input" type="file" accept=".json,application/json" hidden />
+          </label>
+          <label class="checkbox-inline compact-check">
             <input id="toggle-travel" type="checkbox" checked />
-            <span>显示空驶路径</span>
+            <span>空驶</span>
           </label>
           <button id="zoom-out-btn" type="button" class="btn btn-xs btn-ghost" title="缩小 (-)">－</button>
           <button id="zoom-fit-btn" type="button" class="btn btn-xs btn-ghost" title="适应画布 (0)">适应</button>
@@ -670,8 +183,31 @@
         </div>
       </div>
 
-      <div class="canvas-wrap">
+      <div id="canvas-wrap" class="canvas-wrap">
         <canvas id="preview-canvas"></canvas>
+
+        <!-- 选中组件上方的悬浮快捷工具条 -->
+        <div id="canvas-float-bar" class="canvas-float-bar hidden">
+          <span id="float-badge" class="float-badge">📝</span>
+          <select id="float-font-select" class="select-xs float-font-sel" title="快速切换该框字体 / 签名"></select>
+          <button id="float-size-dec" type="button" class="btn btn-xs btn-ghost" title="减小字号">A-</button>
+          <span id="float-size-val" class="mono float-size-val">6.2</span>
+          <button id="float-size-inc" type="button" class="btn btn-xs btn-ghost" title="增大字号">A+</button>
+          <button id="float-dup-btn" type="button" class="btn btn-xs btn-ghost" title="复制组件 (Ctrl/Cmd+D)">复制</button>
+          <button id="float-lock-btn" type="button" class="btn btn-xs btn-ghost" title="锁定/解锁位置">🔒</button>
+          <button id="float-del-btn" type="button" class="btn btn-xs btn-danger" title="删除组件 (Delete)">删</button>
+        </div>
+
+        <!-- 双击组件时直接在纸面上弹出的就地编辑器 -->
+        <div id="canvas-inline-editor" class="canvas-inline-editor hidden">
+          <textarea id="canvas-inline-textarea" class="inline-editor-input" placeholder="直接输入文本..."></textarea>
+        </div>
+
+        <!-- 外部 G-code 预览横幅 -->
+        <div id="external-mode-banner" class="canvas-float-banner hidden">
+          <span id="external-mode-label">当前为外部 G-code 预览模式</span>
+          <button id="exit-external-btn" type="button" class="btn btn-xs btn-primary">返回表单设计</button>
+        </div>
       </div>
 
       <div class="playback-bar">
@@ -689,13 +225,298 @@
             </select>
           </label>
         </div>
-        <div id="page-stats" class="page-stats mono">0 字 · 0 笔 · 0 mm</div>
+        <div class="playback-right">
+          <span id="font-load-status" class="helper-text">就绪</span>
+          <span id="page-stats" class="page-stats mono">0 字 · 0 笔 · 0 mm</span>
+        </div>
       </div>
     </section>
 
-    <!-- 右栏：任务执行、方向点动、实时控制台 -->
+    <!-- 右栏：上下文属性检查器 / 设备控制 -->
     <aside class="panel panel-right">
-      <div class="panel-body">
+      <div class="panel-tabs">
+        <button type="button" class="tab-btn active" data-right-tab="inspector">属性</button>
+        <button type="button" class="tab-btn" data-right-tab="machine">设备控制</button>
+      </div>
+
+      <!-- Tab 1: 上下文属性检查器 -->
+      <div class="panel-body" data-right-panel="inspector">
+        <!-- 1A. 选中组件时的属性视图 -->
+        <div id="prop-element-panel" class="hidden">
+          <section class="card">
+            <div class="card-head">
+              <div class="inline-row" style="gap:5px">
+                <span id="prop-kind-badge" class="kind-badge">📝 文本</span>
+                <button id="prop-back-page-btn" type="button" class="btn btn-xs btn-ghost">← 页面设置</button>
+              </div>
+              <div class="card-actions">
+                <button id="box-dup-btn" type="button" class="btn btn-xs btn-ghost">复制</button>
+                <button id="box-delete-btn" type="button" class="btn btn-xs btn-danger">删除</button>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <label class="field">
+                <span>组件名称</span>
+                <input id="box-name" type="text" />
+              </label>
+
+              <!-- 签名组件专属：KV 快捷选人与录制 -->
+              <div id="prop-sig-section" class="sig-inspector-box hidden">
+                <div class="helper-text" style="font-weight:600">点击签字人快速切换对应 KV 字体 / 连笔签名：</div>
+                <div id="prop-sig-quick-chips" class="sig-chips-row"></div>
+                <div class="inline-row wrap-row">
+                  <button id="prop-sig-save-kv-btn" type="button" class="btn btn-xs btn-ghost">📌 保存到 KV</button>
+                  <button id="prop-sig-record-btn" type="button" class="btn btn-xs btn-primary">✍️ 录连笔签名</button>
+                </div>
+              </div>
+
+              <!-- 金额组件专属：数字转大写 -->
+              <div id="prop-rmb-section" class="rmb-helper hidden">
+                <input id="rmb-input" type="number" step="0.01" min="0" class="input-xs mono" placeholder="输入金额如 1280.5" style="flex:1" />
+                <button id="rmb-convert-btn" type="button" class="btn btn-xs btn-primary">转大写</button>
+              </div>
+
+              <label id="prop-text-wrap" class="field">
+                <span>内容（也可双击画布直接改）</span>
+                <textarea id="box-text" rows="3"></textarea>
+              </label>
+            </div>
+          </section>
+
+          <section id="prop-font-section" class="card" style="margin-top:8px">
+            <div class="card-head">
+              <span class="card-title">字体、样式与偏移</span>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>字体 / 签名绑定</span>
+                <select id="box-font-id"></select>
+              </label>
+              <div id="box-resolved-font-hint" class="resolved-pill"></div>
+            </div>
+
+            <div class="form-grid two-col">
+              <label class="field">
+                <span>字号 (mm)</span>
+                <input id="box-fontsize" type="number" min="2" max="40" step="0.2" />
+              </label>
+              <label class="field">
+                <span>字距 (mm)</span>
+                <input id="box-spacing" type="number" min="-1" max="15" step="0.1" />
+              </label>
+              <label class="field">
+                <span>行高 (mm)</span>
+                <input id="box-lineheight" type="number" min="3" max="50" step="0.5" />
+              </label>
+              <label class="field">
+                <span>对齐</span>
+                <select id="box-align">
+                  <option value="left">左对齐</option>
+                  <option value="center">居中</option>
+                  <option value="right">右对齐</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>倾斜角 (°)</span>
+                <input id="box-skew" type="number" min="-25" max="25" step="0.5" value="0" />
+              </label>
+              <label class="field">
+                <span>独立 TPS (0~1)</span>
+                <input id="box-tps" type="number" min="0" max="1" step="0.05" placeholder="随全局" />
+              </label>
+              <label class="field">
+                <span>框内 X 偏移 (mm)</span>
+                <input id="box-offset-x" type="number" step="0.2" value="0" />
+              </label>
+              <label class="field">
+                <span>框内 Y 偏移 (mm)</span>
+                <input id="box-offset-y" type="number" step="0.2" value="0" />
+              </label>
+              <label class="field full-span">
+                <span>排版模式</span>
+                <select id="box-layout-style">
+                  <option value="flow">流式排版</option>
+                  <option value="grid">方格对齐</option>
+                </select>
+              </label>
+              <label id="box-grid-opts" class="field full-span hidden">
+                <span>方格边长 (mm)</span>
+                <input id="box-comp-cell" type="number" min="4" max="30" step="0.5" value="8" />
+              </label>
+            </div>
+
+            <div class="form-row-checks">
+              <label class="checkbox-inline">
+                <input id="box-wrap" type="checkbox" checked />
+                <span>换行</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="box-indent" type="checkbox" />
+                <span>首行缩进</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="box-autopaginate" type="checkbox" />
+                <span>自动分页</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="box-locked" type="checkbox" />
+                <span>锁定</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="box-visible" type="checkbox" checked />
+                <span>书写</span>
+              </label>
+            </div>
+          </section>
+
+          <section class="card" style="margin-top:8px">
+            <div class="card-head">
+              <span class="card-title">坐标与尺寸（mm）</span>
+              <div class="card-actions">
+                <button id="box-center-h-btn" type="button" class="btn btn-xs btn-ghost">居中</button>
+                <button id="box-fill-page-btn" type="button" class="btn btn-xs btn-ghost">铺满页</button>
+              </div>
+            </div>
+            <div class="form-grid two-col">
+              <label class="field">
+                <span>X (mm)</span>
+                <input id="box-x" type="number" step="0.5" />
+              </label>
+              <label class="field">
+                <span>Y (mm)</span>
+                <input id="box-y" type="number" step="0.5" />
+              </label>
+              <label class="field">
+                <span>宽度 (mm)</span>
+                <input id="box-w" type="number" min="6" step="0.5" />
+              </label>
+              <label class="field">
+                <span>高度 (mm)</span>
+                <input id="box-h" type="number" min="4" step="0.5" />
+              </label>
+            </div>
+          </section>
+        </div>
+
+        <!-- 1B. 未选中组件（点击空白纸面）时的页面属性视图 -->
+        <div id="prop-page-panel">
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">页面设置与默认字体</span>
+            </div>
+            <div id="custom-paper-row" class="form-grid two-col hidden">
+              <label class="field">
+                <span>纸宽 (mm)</span>
+                <input id="paper-custom-w" type="number" min="30" max="1200" step="1" value="210" />
+              </label>
+              <label class="field">
+                <span>纸高 (mm)</span>
+                <input id="paper-custom-h" type="number" min="30" max="1200" step="1" value="297" />
+              </label>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>全局默认字体（组件未单独指定时使用）</span>
+                <select id="global-font-select"></select>
+              </label>
+              <label class="checkbox-inline">
+                <input id="use-personal-glyphs" type="checkbox" checked />
+                <span>优先使用个人单字覆盖 (<span id="personal-glyph-count">0</span>字)</span>
+              </label>
+            </div>
+          </section>
+
+          <section id="bg-template-card" class="card" style="margin-top:8px">
+            <div class="card-head">
+              <span class="card-title">背景底图模板（套打对齐）</span>
+              <div class="card-actions">
+                <label class="btn btn-xs btn-ghost file-btn" title="也可直接拖入画布">
+                  上传底图
+                  <input id="import-bg-input" type="file" accept="image/*" hidden />
+                </label>
+                <button id="bg-clear-btn" type="button" class="btn btn-xs btn-ghost">清除</button>
+              </div>
+            </div>
+            <div class="form-row-checks">
+              <label class="checkbox-inline">
+                <input id="bg-visible" type="checkbox" checked />
+                <span>显示底图</span>
+              </label>
+              <label class="field" style="flex:1">
+                <span>透明度 (<span id="val-bg-opacity">55%</span>)</span>
+                <input id="bg-opacity" type="range" min="0.05" max="1" step="0.05" value="0.55" />
+              </label>
+            </div>
+            <div class="form-grid two-col">
+              <label class="field">
+                <span>铺满方式</span>
+                <select id="bg-fit-mode">
+                  <option value="stretch">拉伸铺满</option>
+                  <option value="contain">保持比例</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>缩放倍率</span>
+                <input id="bg-scale" type="number" min="0.2" max="3" step="0.02" value="1" />
+              </label>
+              <label class="field">
+                <span>X 偏移 (mm)</span>
+                <input id="bg-offset-x" type="number" step="0.5" value="0" />
+              </label>
+              <label class="field">
+                <span>Y 偏移 (mm)</span>
+                <input id="bg-offset-y" type="number" step="0.5" value="0" />
+              </label>
+            </div>
+          </section>
+
+          <section class="card" style="margin-top:8px">
+            <div class="card-head">
+              <span class="card-title">全局手写自然度 (TPS)</span>
+              <button id="reroll-seed-btn" type="button" class="btn btn-xs btn-ghost">重随机</button>
+            </div>
+            <div class="form-row-checks">
+              <label class="checkbox-inline">
+                <input id="stroke-smooth" type="checkbox" checked />
+                <span>Catmull-Rom 笔画圆滑</span>
+              </label>
+            </div>
+            <div class="form-grid two-col">
+              <label class="field">
+                <span>TPS 形变 (<span id="val-tps-strength">35%</span>)</span>
+                <input id="tps-strength" type="range" min="0" max="1" step="0.05" value="0.35" />
+              </label>
+              <label class="field">
+                <span>字号微变 (<span id="val-size-jitter">4%</span>)</span>
+                <input id="size-jitter" type="range" min="0" max="0.2" step="0.01" value="0.04" />
+              </label>
+              <label class="field">
+                <span>倾角抖动 (<span id="val-angle-jitter">1.8°</span>)</span>
+                <input id="angle-jitter" type="range" min="0" max="10" step="0.2" value="1.8" />
+              </label>
+              <label class="field">
+                <span>基线起伏 (<span id="val-baseline-jitter">0.25mm</span>)</span>
+                <input id="baseline-jitter" type="range" min="0" max="2" step="0.05" value="0.25" />
+              </label>
+              <label class="field full-span">
+                <span>笔迹微颤 (<span id="val-stroke-noise">0.05mm</span>)</span>
+                <input id="stroke-noise" type="range" min="0" max="0.3" step="0.01" value="0.05" />
+              </label>
+            </div>
+          </section>
+
+          <section class="card" style="margin-top:8px">
+            <div class="card-head">
+              <span class="card-title">画布组件大纲（点击选中）</span>
+            </div>
+            <div id="prop-outline-list" class="outline-list"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Tab 2: 设备控制与 Grbl 参数 -->
+      <div class="panel-body hidden" data-right-panel="machine">
         <section class="card">
           <div class="card-head">
             <span class="card-title">书写执行</span>
@@ -750,6 +571,122 @@
             <button id="home-z-btn" type="button" class="btn btn-xs btn-ghost">$HZ 抬笔归零</button>
           </div>
         </section>
+
+        <details class="card card-details">
+          <summary class="card-details-summary">⚙️ 机器预设与抬落笔标定</summary>
+          <div class="details-body">
+            <div class="form-grid">
+              <label class="field">
+                <span>快速预设模板</span>
+                <select id="device-preset">
+                  <option value="grbl_esp32_stepper">通用 Grbl_ESP32（步进 Z 轴）</option>
+                  <option value="grbl_esp32_servo">通用 Grbl_ESP32（舵机 / 电磁铁 M3）</option>
+                  <option value="chixie_esp32_compat">炽写 ESP32 兼容预设</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>串口流控发送模式</span>
+                <select id="send-mode">
+                  <option value="buffered">128B 缓冲流控 (速度快，推荐)</option>
+                  <option value="sequential_ack">逐条等待 ok (稳妥)</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="form-grid two-col">
+              <label class="field full-span">
+                <span>机构类型</span>
+                <select id="pen-type">
+                  <option value="stepper">步进电机 Z 轴 (G1 G90 Z...)</option>
+                  <option value="servo">舵机 / 电磁铁 / 激光 (M3 S...)</option>
+                  <option value="custom">自定义抬落笔 G-code</option>
+                </select>
+              </label>
+              <label class="field">
+                <span id="lbl-pen-up">抬笔值 (Z)</span>
+                <input id="pen-up-val" type="number" step="0.1" value="0" />
+              </label>
+              <label class="field">
+                <span id="lbl-pen-down">落笔值 (Z)</span>
+                <input id="pen-down-val" type="number" step="0.1" value="-2" />
+              </label>
+              <label class="field">
+                <span>抬落笔速度</span>
+                <input id="pen-speed" type="number" min="100" max="20000" step="100" value="7000" />
+              </label>
+              <label class="field">
+                <span>停顿 (G4 P秒)</span>
+                <input id="pause-time" type="number" min="0" max="3" step="0.02" value="0" />
+              </label>
+            </div>
+
+            <div id="custom-pen-fields" class="form-grid hidden">
+              <label class="field">
+                <span>自定义抬笔指令</span>
+                <textarea id="custom-pen-up" rows="2" class="mono"></textarea>
+              </label>
+              <label class="field">
+                <span>自定义落笔指令</span>
+                <textarea id="custom-pen-down" rows="2" class="mono"></textarea>
+              </label>
+            </div>
+
+            <div class="form-grid two-col">
+              <label class="field">
+                <span>书写速度</span>
+                <input id="write-speed" type="number" min="200" max="30000" step="100" value="8000" />
+              </label>
+              <label class="field">
+                <span>空驶速度</span>
+                <input id="travel-speed" type="number" min="200" max="30000" step="100" value="10000" />
+              </label>
+              <label class="field full-span">
+                <span>纸面方向映射</span>
+                <select id="direction-preset">
+                  <option value="vertical_down_neg">竖向（默认：X+向右，Y-向下）</option>
+                  <option value="vertical_all_pos">竖向（象限正：X+向右，Y+向下）</option>
+                  <option value="vertical_flipped">竖向翻转（X-向右，Y+向下）</option>
+                  <option value="horizontal">横向（Y-向右，X-向下）</option>
+                  <option value="horizontal_pos">横向翻转（Y+向右，X+向下）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>原点位置</span>
+                <select id="origin-corner">
+                  <option value="top-left">纸张左上角</option>
+                  <option value="bottom-left">纸张左下角</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>写完归位</span>
+                <select id="write-done-pos">
+                  <option value="origin">回到原点 (0,0)</option>
+                  <option value="origin_left_20">原点左移 20mm</option>
+                  <option value="none">停在结束点</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>全局 X 偏移</span>
+                <input id="offset-x" type="number" step="0.5" value="0" />
+              </label>
+              <label class="field">
+                <span>全局 Y 偏移</span>
+                <input id="offset-y" type="number" step="0.5" value="0" />
+              </label>
+            </div>
+
+            <div class="form-row-checks">
+              <label class="checkbox-inline">
+                <input id="flip-180" type="checkbox" />
+                <span>纸面旋转 180°</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="auto-set-origin" type="checkbox" />
+                <span>自动设原点 (G92)</span>
+              </label>
+            </div>
+          </div>
+        </details>
 
         <section class="card console-card">
           <div class="card-head">
@@ -888,7 +825,6 @@
       <button type="button" class="tab-btn" data-rec-mode="char">🔤 单字笔迹覆盖</button>
     </div>
 
-    <!-- 签名模式 -->
     <div class="modal-body" data-rec-panel="signature">
       <div class="sig-rec-wrap">
         <div class="inline-row wrap-row">
@@ -912,7 +848,6 @@
       </div>
     </div>
 
-    <!-- 单字模式 -->
     <div class="modal-body hidden" data-rec-panel="char">
       <div class="rec-layout">
         <div class="rec-pad-col">
@@ -949,7 +884,7 @@
     </div>
   </dialog>
 
-  <!-- 弹窗 5: 字体库管理中心（内置手写体 / 本地离线目录 / GitHub Raw & 仓库扫描） -->
+  <!-- 弹窗 5: 字体库管理中心 -->
   <dialog id="font-studio-dialog" class="modal modal-wide">
     <div class="modal-head">
       <h2>手写字体库中心（在线开源 / 本地目录离线 / GitHub 仓库）</h2>
@@ -961,7 +896,6 @@
       <button type="button" class="tab-btn" data-fs-tab="github">🌐 GitHub Raw 与仓库扫描</button>
     </div>
 
-    <!-- Tab A: 全部字体预览 -->
     <div class="modal-scroll" data-fs-panel="all">
       <div class="fs-toolbar">
         <input id="fs-search" type="search" class="input-sm" placeholder="搜索字体名称或风格..." />
@@ -977,7 +911,6 @@
       <div id="fs-card-grid" class="font-grid"></div>
     </div>
 
-    <!-- Tab B: 本地离线导入 -->
     <div class="modal-body hidden" data-fs-panel="local">
       <div id="fs-dropzone" class="dropzone">
         <div class="dropzone-title">将字体文件拖放到此处，或点击下方按钮选择文件 / 整个字体文件夹</div>
@@ -997,7 +930,6 @@
       <div id="fs-local-status" class="resolved-pill" style="margin-top:10px"></div>
     </div>
 
-    <!-- Tab C: GitHub Raw 与仓库扫描 -->
     <div class="modal-scroll hidden" data-fs-panel="github">
       <div class="card" style="margin-bottom:10px">
         <div class="card-head">
@@ -1039,7 +971,7 @@
             <input id="fs-repo-branch" type="text" class="mono" placeholder="自动" />
           </label>
           <label class="field full-span">
-            <span>可选 GitHub只读 Token（遇 API 匿名限流 403 时填写）</span>
+            <span>可选 GitHub 只读 Token（遇 API 匿名限流 403 时填写）</span>
             <input id="fs-repo-token" type="password" class="mono" placeholder="ghp_...（可留空，不保存）" />
           </label>
         </div>
@@ -1054,33 +986,107 @@
     </div>
   </dialog>
 
+  <!-- 弹窗 6: 签字人 KV 库与批量多签名生成器 -->
+  <dialog id="kv-studio-dialog" class="modal modal-wide">
+    <div class="modal-head">
+      <h2>签字人 KV 映射库 &amp; A4 批量多签名放置</h2>
+      <button id="kv-close-btn" type="button" class="btn btn-icon">✕</button>
+    </div>
+    <div class="modal-scroll">
+      <div class="kv-studio-grid">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">签字人 KV 绑定（姓名 → 字体 / 偏移 / 倾角 / 签名）</span>
+            <div class="card-actions">
+              <button id="demo-kv-btn" type="button" class="btn btn-xs btn-ghost">示例</button>
+              <button id="export-kv-btn" type="button" class="btn btn-xs btn-ghost">导出</button>
+              <label class="btn btn-xs btn-ghost file-btn">
+                导入
+                <input id="import-kv-input" type="file" accept=".json,application/json" hidden />
+              </label>
+            </div>
+          </div>
+
+          <div class="kv-add-bar">
+            <input id="kv-add-key" type="text" class="input-sm" placeholder="姓名如 陈晨" />
+            <select id="kv-add-font" class="select-sm"></select>
+            <button id="kv-add-btn" type="button" class="btn btn-xs btn-primary">+ 绑定</button>
+          </div>
+
+          <div id="signer-kv-list" class="kv-list"></div>
+          <div class="helper-text">画布上的「✍️ 签名组件」填写对应姓名后，自动套用这里的字体、倾角、框内偏移或已录连笔签名。</div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">⚡ 批量放置签名组件到画布</span>
+          </div>
+          <label class="field">
+            <span>每行输入一个签字人姓名</span>
+            <textarea id="batch-sign-names" rows="6" placeholder="每行一个名字...">张三
+李四
+王五
+赵六
+钱七
+孙八
+周九
+吴十</textarea>
+          </label>
+          <div class="form-grid two-col">
+            <label class="field">
+              <span>每行列数</span>
+              <select id="batch-sign-cols">
+                <option value="1">1 列</option>
+                <option value="2" selected>2 列</option>
+                <option value="3">3 列</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>签名字号 (mm)</span>
+              <input id="batch-sign-size" type="number" min="5" max="26" step="0.5" value="11" />
+            </label>
+          </div>
+          <label class="checkbox-inline">
+            <input id="batch-sign-auto-assign" type="checkbox" checked />
+            <span>未绑定的人名自动分配不同手写字体到 KV</span>
+          </label>
+          <label class="checkbox-inline">
+            <input id="batch-sign-replace" type="checkbox" checked />
+            <span>替换画布现有组件（取消勾选则保留现有文字并追加签名）</span>
+          </label>
+          <button id="batch-sign-generate-btn" type="button" class="btn btn-sm btn-primary">⚡ 一键生成到画布</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261208r3",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r3",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r3",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r3",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r3",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r3",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r3",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r3",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r3",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r3",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r3",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r3",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261208r3",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r3",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r3",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r3",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r3",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r3",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r3",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r3",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r3"
+      "./js/app.js": "./js/app.js?v=20261208r4",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261208r4",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261208r4",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261208r4",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261208r4",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261208r4",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261208r4",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261208r4",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261208r4",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261208r4",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261208r4",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261208r4",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261208r4",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261208r4",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261208r4",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261208r4",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261208r4",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261208r4",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261208r4",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261208r4",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261208r4"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261208r3"></script>
+  <script type="module" src="./js/app.js?v=20261208r4"></script>
 </body>
 </html>
