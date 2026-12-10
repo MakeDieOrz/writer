@@ -90,9 +90,58 @@ export const GRBL_SETTING_DESCRIPTIONS = {
   '$Bluetooth/Name': 'ESP32 蓝牙名称',
 };
 
-export function describeGrblError(line) {
-  const key = Object.keys(GRBL_ERRORS).find((k) => line.toLowerCase().startsWith(k.toLowerCase()));
-  return key ? `${line}（${GRBL_ERRORS[key]}）` : line;
+export function normalizeGrblErrorCode(raw) {
+  const s = String(raw ?? '').trim();
+  const m = s.match(/^(error|alarm)\s*:\s*(\d+)\b/i);
+  if (m) {
+    const prefix = m[1].toLowerCase() === 'alarm' ? 'ALARM' : 'error';
+    return `${prefix}:${m[2]}`;
+  }
+  if (/^\d+$/.test(s)) {
+    return `error:${s}`;
+  }
+  return null;
+}
+
+export function matchCustomErrorRule(line, customErrors = [], recentMessages = []) {
+  if (!Array.isArray(customErrors) || customErrors.length === 0) return null;
+  const lineStr = String(line ?? '').trim();
+  const normLine = normalizeGrblErrorCode(lineStr);
+  const recentJoined = [...(recentMessages || []), lineStr].join('\n').toLowerCase();
+
+  let fallbackRule = null;
+  for (const rule of customErrors) {
+    if (!rule || rule.enabled === false) continue;
+    const ruleCode = normalizeGrblErrorCode(rule.code);
+    const msgSub = String(rule.msgMatch || '').trim().toLowerCase();
+
+    if (ruleCode) {
+      if (normLine === ruleCode) {
+        if (msgSub && recentJoined.includes(msgSub)) {
+          return rule;
+        }
+        if (!fallbackRule) fallbackRule = rule;
+      }
+    } else if (msgSub && recentJoined.includes(msgSub)) {
+      return rule;
+    }
+  }
+  return fallbackRule;
+}
+
+export function describeGrblError(line, customErrors = [], recentMessages = []) {
+  const custom = matchCustomErrorRule(line, customErrors, recentMessages);
+  if (custom?.label) {
+    return `${line}（${custom.label}）`;
+  }
+  const norm = normalizeGrblErrorCode(line);
+  if (norm && GRBL_ERRORS[norm]) {
+    return `${line}（${GRBL_ERRORS[norm]}）`;
+  }
+  const exactKey = Object.keys(GRBL_ERRORS).find(
+    (k) => String(line ?? '').trim().toLowerCase() === k.toLowerCase()
+  );
+  return exactKey ? `${line}（${GRBL_ERRORS[exactKey]}）` : line;
 }
 
 /**
@@ -175,6 +224,8 @@ export class GrblController extends EventTarget {
     this._pollEnabled = true;
     this._pendingCommand = null;
     this._cmdQueue = Promise.resolve();
+    this.customErrors = [];
+    this._recentMessages = [];
 
     // 作业流控状态
     this._jobRunning = false;
@@ -189,6 +240,20 @@ export class GrblController extends EventTarget {
     this._onError = this._handleError.bind(this);
   }
 
+  setCustomErrors(rules = []) {
+    this.customErrors = Array.isArray(rules) ? rules.map((r) => ({ ...r })) : [];
+  }
+
+  _buildGrblError(line) {
+    const customRule = matchCustomErrorRule(line, this.customErrors, this._recentMessages);
+    const msgText = describeGrblError(line, this.customErrors, this._recentMessages);
+    const err = new Error(msgText);
+    err.grblLine = line;
+    err.grblCode = normalizeGrblErrorCode(line);
+    err.customRule = customRule ? { ...customRule } : null;
+    err.lastMsg = this._recentMessages[this._recentMessages.length - 1] || '';
+    return err;
+  }
   get isConnected() {
     return Boolean(this.transport && this.transport.connected);
   }
@@ -312,13 +377,18 @@ export class GrblController extends EventTarget {
       }
     }
 
+    if (line.startsWith('[MSG:')) {
+      this._recentMessages.push(line);
+      if (this._recentMessages.length > 6) this._recentMessages.shift();
+    }
+
     const isAlarm = line.toUpperCase().startsWith('ALARM:');
     const isErr = line.toLowerCase().startsWith('error:');
     this.dispatchEvent(
       new CustomEvent('log', {
         detail: {
           dir: isAlarm || isErr ? 'err' : 'rx',
-          text: isAlarm || isErr ? describeGrblError(line) : line,
+          text: isAlarm || isErr ? describeGrblError(line, this.customErrors, this._recentMessages) : line,
         },
       })
     );
@@ -344,7 +414,7 @@ export class GrblController extends EventTarget {
       } else if (lower.startsWith('error:') || line.toUpperCase().startsWith('ALARM:')) {
         clearTimeout(pending.timer);
         this._pendingCommand = null;
-        pending.reject(new Error(describeGrblError(line)));
+        pending.reject(this._buildGrblError(line));
       } else {
         pending.lines.push(line);
       }
@@ -564,7 +634,7 @@ export class GrblController extends EventTarget {
             fn();
           }
         } else if (low.startsWith('error:') || line.toUpperCase().startsWith('ALARM:')) {
-          streamError = new Error(describeGrblError(line));
+          streamError = this._buildGrblError(line);
           if (notifyAck) {
             const fn = notifyAck;
             notifyAck = null;

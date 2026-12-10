@@ -256,7 +256,7 @@ function optimizeStrokeBoxOrder(strokes) {
 /**
  * 为单页排版结果生成完整的 Grbl_ESP32 G-code（含毫米级抽稀、模态压缩、近端连笔与空驶优化）。
  */
-export function generatePageGcode(page, config) {
+export function generatePageGcode(page, config, options = {}) {
   const lines = [];
   const writeSpeed = Number(config.writeSpeed || 8000);
   const travelSpeed = Number(config.travelSpeed || 10000);
@@ -396,7 +396,7 @@ export function generatePageGcode(page, config) {
   if (pauseTime > 0 && pauseOnPenUp) {
     lines.push(`G4 P${formatNum(pauseTime, 3)}`);
   }
-  const donePos = config.writeDonePos || 'origin';
+  const donePos = options.skipDonePos ? 'none' : config.writeDonePos || 'origin';
   if (donePos === 'origin') {
     lines.push('G90 G0 X0 Y0');
   } else if (donePos === 'origin_left_20') {

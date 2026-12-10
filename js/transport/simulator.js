@@ -66,7 +66,20 @@ export class SimulatorTransport extends BaseTransport {
       '$Spindle/PWM/Frequency': '5000',
       '$Radio/Mode': 'STA',
       '$Sta/SSID': 'Studio-WiFi',
-      '$Bluetooth/Name': 'Grbl_ESP32_Writer',
+      '$Bluetooth/Name': 'MakeDie_Write',
+    };
+    this.mockPaperConfig = {
+      cmd: 'G90G0 X0Y0',
+      failCount: 0,
+      failCode: 90,
+    };
+  }
+
+  setMockPaperOut(failCount = 1, cmd = 'G90G0 X0Y0', failCode = 90) {
+    this.mockPaperConfig = {
+      cmd: String(cmd || 'G90G0 X0Y0').trim(),
+      failCount: Math.max(0, Number(failCount || 0)),
+      failCode: Number(failCode || 90),
     };
   }
 
@@ -252,6 +265,20 @@ export class SimulatorTransport extends BaseTransport {
       } else {
         this._settings[k] = v;
       }
+      this.emitLine('ok');
+      return;
+    }
+
+    if (this.mockPaperConfig?.cmd && raw === this.mockPaperConfig.cmd) {
+      if (this.mockPaperConfig.failCount > 0) {
+        this.mockPaperConfig.failCount -= 1;
+        const code = this.mockPaperConfig.failCode || 90;
+        this.emitLine(`[MSG:[PaperM30] Auto paper change returned error=${code}]`);
+        this.emitLine(`error:${code}`);
+        return;
+      }
+      this._executeMotionLine(raw);
+      this.emitLine('[MSG:[PaperM30] Auto paper change ok]');
       this.emitLine('ok');
       return;
     }

@@ -25,17 +25,24 @@ import {
 import { parseBatchTableText, resolveBoxFontBinding, typesetDocument } from './layout/typesetter.js';
 import { CanvasPreview } from './ui/canvas-preview.js';
 import {
+  BATCH_PIPELINE_PRESETS,
+  DEFAULT_AUTOFEED_ERRORS,
   DEFAULT_SIGNER_BINDINGS,
   DEVICE_PRESETS,
   SAMPLE_TEXT,
   SPEED_PROFILES,
   applyDirectionPreset,
   clearBackgroundImage,
+  createBatchPipelinePreset,
   detectDirectionPreset,
+  exportDeviceConfigJson,
   exportReceiptTemplateJson,
   exportSignerBindingsJson,
   loadAppState,
   loadBackgroundImage,
+  normalizeBatchPipeline,
+  normalizeCustomErrorRule,
+  parseDeviceConfigJson,
   parseReceiptTemplateJson,
   parseSignerBindingsJson,
   saveAppState,
@@ -1139,9 +1146,11 @@ function syncControlsFromState() {
   $('stroke-noise').value = String(l.strokeNoiseMm ?? 0);
   updateJitterLabels();
 
+  refreshDevicePresetSelect();
   $('device-preset').value = state.devicePresetKey || 'grbl_esp32_stepper';
   $('send-mode').value = d.sendMode || 'buffered';
   controller.sendMode = d.sendMode || 'buffered';
+  controller.setCustomErrors(d.customErrors || []);
   $('pen-type').value = d.penType || 'stepper';
   $('pen-up-val').value = String(d.penUp ?? 0);
   $('pen-down-val').value = String(d.penDown ?? -2);
@@ -1167,7 +1176,183 @@ function syncControlsFromState() {
   $('flip-180').checked = Boolean(d.flip180);
   $('auto-set-origin').checked = Boolean(d.autoSetOrigin);
 
+  if ($('cfg-paper-cmd')) $('cfg-paper-cmd').value = d.paperChangeCmd || '';
+  if ($('cfg-paper-timeout')) $('cfg-paper-timeout').value = String(d.paperChangeTimeoutSec ?? 30);
+  if ($('cfg-paper-wait-idle')) $('cfg-paper-wait-idle').checked = d.paperChangeWaitIdle !== false;
+  renderCustomErrorsList();
+  syncPaperChangeQuickUi();
+
   syncRightInspector();
+}
+
+function getAllDevicePresets() {
+  return { ...DEVICE_PRESETS, ...(state.customDevicePresets || {}) };
+}
+
+function refreshDevicePresetSelect() {
+  const sel = $('device-preset');
+  if (!sel) return;
+  const cur = state.devicePresetKey || 'grbl_esp32_stepper';
+  sel.innerHTML = '';
+  for (const [k, p] of Object.entries(DEVICE_PRESETS)) {
+    const opt = document.createElement('option');
+    opt.value = k;
+    opt.textContent = p.presetName || k;
+    sel.appendChild(opt);
+  }
+  const customs = state.customDevicePresets || {};
+  const customKeys = Object.keys(customs);
+  if (customKeys.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = '自定义衍生型号预设';
+    for (const k of customKeys) {
+      const opt = document.createElement('option');
+      opt.value = k;
+      opt.textContent = customs[k]?.presetName || k;
+      grp.appendChild(opt);
+    }
+    sel.appendChild(grp);
+  }
+  if (DEVICE_PRESETS[cur] || customs[cur]) {
+    sel.value = cur;
+  }
+  $('del-device-preset-btn')?.classList.toggle('hidden', !String(cur).startsWith('custom:'));
+}
+
+function syncPaperChangeQuickUi() {
+  const cmd = String(state.device.paperChangeCmd || '').trim();
+  $('quick-paper-change-btn')?.classList.toggle('hidden', !cmd);
+  updateBatchPipelineSummaryUi();
+}
+
+function describeBatchPipelineSummary(pipeline) {
+  const p = normalizeBatchPipeline(pipeline);
+  const countStage = (arr) => (arr || []).filter((s) => s.enabled !== false).length;
+  const totalSteps =
+    countStage(p.beforeBatch) +
+    countStage(p.beforePage) +
+    countStage(p.betweenPages) +
+    countStage(p.afterBatch);
+  const gcodeBetween = (p.betweenPages || []).find((s) => s.enabled !== false && s.type === 'gcode');
+  if (gcodeBetween) {
+    const firstLine = String(gcodeBetween.gcode || '').split(/\r?\n/)[0]?.trim() || '';
+    return `编排：自动 (${firstLine || 'G-code'}${totalSteps > 1 ? ` 等${totalSteps}步` : ''})`;
+  }
+  const hasPause = [...p.beforeBatch, ...p.beforePage, ...p.betweenPages, ...p.afterBatch].some(
+    (s) => s.enabled !== false && s.type === 'pause'
+  );
+  if (hasPause) return `编排：手动弹窗换纸 (${totalSteps}步)`;
+  return totalSteps > 0 ? `编排：自定义 (${totalSteps}步)` : '编排：无页间动作（直连）';
+}
+
+function updateBatchPipelineSummaryUi() {
+  const pipe = state.batchMode?.pipeline || createBatchPipelinePreset('manual');
+  const txt = describeBatchPipelineSummary(pipe);
+  if ($('batch-pipeline-summary')) $('batch-pipeline-summary').textContent = txt;
+  if ($('batch-pipeline-preview')) $('batch-pipeline-preview').textContent = txt;
+  const batchBtn = $('start-batch-write-btn');
+  if (batchBtn && getLocale() === 'zh-CN') {
+    const hasAutoGcode = (pipe.betweenPages || []).some((s) => s.enabled !== false && s.type === 'gcode');
+    batchBtn.textContent = hasAutoGcode ? '📚 批量自动连写（自动换页）' : '📚 批量写全部页（换纸暂停）';
+  }
+}
+
+function renderCustomErrorsList() {
+  const listEl = $('custom-errors-list');
+  if (!listEl) return;
+  const rules = Array.isArray(state.device.customErrors) ? state.device.customErrors : [];
+  listEl.innerHTML = '';
+  if (rules.length === 0) {
+    listEl.innerHTML = '<div class="muted-cell">暂无自定义错误码规则（可点上方 + 添加缺纸 error:90）</div>';
+    return;
+  }
+
+  for (const rule of rules) {
+    const row = document.createElement('div');
+    row.className = 'custom-err-row';
+
+    const top = document.createElement('div');
+    top.className = 'custom-err-row-top';
+
+    const codeInp = document.createElement('input');
+    codeInp.type = 'text';
+    codeInp.className = 'input-xs mono';
+    codeInp.style.width = '78px';
+    codeInp.placeholder = 'error:90';
+    codeInp.value = rule.code || '';
+    codeInp.setAttribute('aria-label', '自定义错误码');
+    codeInp.addEventListener('input', () => {
+      rule.code = codeInp.value.trim();
+      controller.setCustomErrors(state.device.customErrors);
+      saveAppState(state);
+    });
+
+    const msgInp = document.createElement('input');
+    msgInp.type = 'text';
+    msgInp.className = 'input-xs mono';
+    msgInp.style.flex = '1';
+    msgInp.placeholder = '可选 MSG 关键词 (如 error=90)';
+    msgInp.value = rule.msgMatch || '';
+    msgInp.setAttribute('aria-label', '辅助 MSG 关键词');
+    msgInp.addEventListener('input', () => {
+      rule.msgMatch = msgInp.value.trim();
+      controller.setCustomErrors(state.device.customErrors);
+      saveAppState(state);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-xs btn-danger';
+    delBtn.textContent = '删';
+    delBtn.addEventListener('click', () => {
+      state.device.customErrors = state.device.customErrors.filter((r) => r.id !== rule.id);
+      controller.setCustomErrors(state.device.customErrors);
+      saveAppState(state);
+      renderCustomErrorsList();
+    });
+
+    top.append(codeInp, msgInp, delBtn);
+
+    const bot = document.createElement('div');
+    bot.className = 'custom-err-row-bot';
+
+    const labelInp = document.createElement('input');
+    labelInp.type = 'text';
+    labelInp.className = 'input-xs';
+    labelInp.style.flex = '1';
+    labelInp.placeholder = '提示说明（如：缺纸，请补纸）';
+    labelInp.value = rule.label || '';
+    labelInp.setAttribute('aria-label', '错误提示说明');
+    labelInp.addEventListener('input', () => {
+      rule.label = labelInp.value;
+      controller.setCustomErrors(state.device.customErrors);
+      saveAppState(state);
+    });
+
+    const actSel = document.createElement('select');
+    actSel.className = 'select-xs';
+    actSel.setAttribute('aria-label', '异常动作策略');
+    for (const [val, txt] of [
+      ['pause_refill', '暂停等补纸/恢复'],
+      ['abort', '立即中止任务'],
+      ['warn', '仅提示警告并继续'],
+    ]) {
+      const o = document.createElement('option');
+      o.value = val;
+      o.textContent = txt;
+      actSel.appendChild(o);
+    }
+    actSel.value = rule.action || 'pause_refill';
+    actSel.addEventListener('change', () => {
+      rule.action = actSel.value;
+      controller.setCustomErrors(state.device.customErrors);
+      saveAppState(state);
+    });
+
+    bot.append(labelInp, actSel);
+    row.append(top, bot);
+    listEl.appendChild(row);
+  }
 }
 
 function syncAxisMappingUi() {
@@ -2188,19 +2373,91 @@ $('batch-sign-generate-btn').addEventListener('click', () => {
 // ---- 机器参数绑定 ----
 $('device-preset').addEventListener('change', (e) => {
   const key = e.target.value;
-  const preset = DEVICE_PRESETS[key];
+  const presets = getAllDevicePresets();
+  const preset = presets[key];
   if (!preset) return;
   state.devicePresetKey = key;
   state.device = {
     ...state.device,
-    ...preset,
+    ...structuredClone(preset),
     transportMode: state.device.transportMode,
     wifiHost: state.device.wifiHost,
   };
+  if (key === 'grbl_esp32_autofeed') {
+    const curPipe = normalizeBatchPipeline(state.batchMode?.pipeline);
+    if (curPipe.presetKey === 'manual') {
+      state.batchMode = state.batchMode || { enabled: false, rawText: '', columns: [], rows: [] };
+      state.batchMode.pipeline = createBatchPipelinePreset('autofeed_between');
+    }
+  }
   syncControlsFromState();
   showActivePage();
   saveAppState(state);
   showToast(`已切换到预设：${preset.presetName}`, 'info');
+});
+
+$('save-device-preset-btn')?.addEventListener('click', () => {
+  const defaultName = state.device.paperChangeCmd?.trim()
+    ? `衍生型号 (${state.device.paperChangeCmd.trim()})`
+    : '我的机器预设';
+  const name = window.prompt('输入要保存的机器预设名称：', defaultName);
+  if (!name || !name.trim()) return;
+  const key = `custom:${Date.now().toString(36)}`;
+  state.customDevicePresets = state.customDevicePresets || {};
+  state.customDevicePresets[key] = {
+    ...structuredClone(state.device),
+    presetName: name.trim(),
+  };
+  state.devicePresetKey = key;
+  refreshDevicePresetSelect();
+  saveAppState(state);
+  showToast(`已保存自定义预设：${name.trim()}`, 'success');
+});
+
+$('del-device-preset-btn')?.addEventListener('click', () => {
+  const key = state.devicePresetKey;
+  if (!String(key).startsWith('custom:')) return;
+  delete state.customDevicePresets[key];
+  state.devicePresetKey = 'grbl_esp32_stepper';
+  refreshDevicePresetSelect();
+  saveAppState(state);
+  showToast('已删除自定义预设', 'info');
+});
+
+$('export-device-cfg-btn')?.addEventListener('click', () => {
+  const curName = getAllDevicePresets()[state.devicePresetKey]?.presetName || 'MakeDie_Device';
+  const text = exportDeviceConfigJson(state.device, curName);
+  const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `makedie_device_config.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast('已导出机器配置 JSON', 'success');
+});
+
+$('import-device-cfg-input')?.addEventListener('change', async (e) => {
+  const f = e.target.files?.[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const parsed = parseDeviceConfigJson(await f.text());
+    const key = `custom:${Date.now().toString(36)}`;
+    state.customDevicePresets = state.customDevicePresets || {};
+    state.customDevicePresets[key] = {
+      ...parsed.device,
+      presetName: parsed.presetName,
+    };
+    state.devicePresetKey = key;
+    state.device = { ...state.device, ...structuredClone(parsed.device) };
+    syncControlsFromState();
+    saveAppState(state);
+    showActivePage();
+    showToast(`已导入并应用预设：${parsed.presetName}`, 'success');
+  } catch (err) {
+    showToast(`导入失败：${err.message}`, 'error');
+  }
 });
 
 const bindDeviceInput = (id, key, parser = (v) => v, onAfter) => {
@@ -2224,6 +2481,65 @@ bindDeviceInput('wifi-host', 'wifiHost', String);
 if ($('wifi-http-port')) bindDeviceInput('wifi-http-port', 'wifiHttpPort', Number);
 bindDeviceInput('wifi-ws-port', 'wifiWsPort', Number);
 if ($('bt-profile')) bindDeviceInput('bt-profile', 'bluetoothProfile', String);
+if ($('cfg-paper-cmd')) bindDeviceInput('cfg-paper-cmd', 'paperChangeCmd', String, syncPaperChangeQuickUi);
+if ($('cfg-paper-timeout')) {
+  bindDeviceInput('cfg-paper-timeout', 'paperChangeTimeoutSec', (v) => Math.max(3, Math.min(300, Number(v) || 30)));
+}
+if ($('cfg-paper-wait-idle')) bindDeviceInput('cfg-paper-wait-idle', 'paperChangeWaitIdle', Boolean);
+
+$('add-err90-preset-btn')?.addEventListener('click', () => {
+  state.device.customErrors = state.device.customErrors || [];
+  if (!state.device.customErrors.some((r) => String(r.code).trim().toLowerCase() === 'error:90')) {
+    state.device.customErrors.push({ ...DEFAULT_AUTOFEED_ERRORS[0], id: `err_${Date.now().toString(36)}` });
+    controller.setCustomErrors(state.device.customErrors);
+    saveAppState(state);
+    renderCustomErrorsList();
+    showToast('已添加缺纸规则 error:90', 'success');
+  } else {
+    showToast('列表中已包含 error:90 规则', 'info');
+  }
+});
+
+$('add-custom-err-btn')?.addEventListener('click', () => {
+  state.device.customErrors = state.device.customErrors || [];
+  state.device.customErrors.push(
+    normalizeCustomErrorRule({
+      id: `err_${Date.now().toString(36)}`,
+      code: 'error:91',
+      msgMatch: '',
+      label: '自定义异常（请检查设备）',
+      action: 'pause_refill',
+    })
+  );
+  controller.setCustomErrors(state.device.customErrors);
+  saveAppState(state);
+  renderCustomErrorsList();
+});
+
+async function runQuickPaperChange() {
+  if (!controller.isConnected) {
+    showToast('请先连接控制板（或切换到“内置模拟器”测试）', 'warning');
+    return;
+  }
+  const cmdText = String(state.device.paperChangeCmd || '').trim();
+  if (!cmdText) {
+    showToast('请先在机器配置中填写“换纸 G-code 命令”（例如 G90G0 X0Y0）', 'warning');
+    return;
+  }
+  try {
+    showToast(`正在执行换纸命令 (${cmdText})...`, 'info');
+    await executeGcodeLines(cmdText, {
+      timeoutSec: state.device.paperChangeTimeoutSec ?? 30,
+      waitIdle: state.device.paperChangeWaitIdle !== false,
+    });
+    showToast('换纸命令执行完成并已收到控制板反馈', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+$('cfg-test-paper-btn')?.addEventListener('click', () => runQuickPaperChange());
+$('quick-paper-change-btn')?.addEventListener('click', () => runQuickPaperChange());
 bindDeviceInput('send-mode', 'sendMode', String, (v) => {
   controller.sendMode = v;
 });
@@ -2466,10 +2782,312 @@ $('open-gcode-btn').addEventListener('click', () =>
   gcodeDialog.open(currentGcodeResult, activePageIndex, pages.length)
 );
 
-// ---- 批量多页套打弹窗（场景 B） ----
+// ---- 批量多页套打弹窗（场景 B + 可编排 G-code 流程） ----
 const batchDialog = $('batch-dialog');
 enableLightDismiss(batchDialog);
 $('batch-close-btn').addEventListener('click', () => batchDialog.close());
+
+function getBatchPipeline() {
+  state.batchMode = state.batchMode || { enabled: false, rawText: '', columns: [], rows: [] };
+  state.batchMode.pipeline = normalizeBatchPipeline(state.batchMode.pipeline);
+  return state.batchMode.pipeline;
+}
+
+function makeDefaultPipelineStep(type, stageKey) {
+  const id = `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+  if (type === 'delay') {
+    return { id, type: 'delay', label: '稳纸延时', delayMs: 300, enabled: true, runOnLastPage: false };
+  }
+  if (type === 'pause') {
+    return { id, type: 'pause', label: '人工暂停确认', promptText: '', enabled: true, runOnLastPage: false };
+  }
+  if (type === 'patrol') {
+    return { id, type: 'patrol', label: '自动巡边', enabled: true, runOnLastPage: false };
+  }
+  const defaultCmd =
+    String(state.device.paperChangeCmd || '').trim() || 'G90G0 X0Y0';
+  return {
+    id,
+    type: 'gcode',
+    label: stageKey === 'betweenPages' ? '自动换纸' : '发送 G-code',
+    gcode: defaultCmd,
+    timeoutSec: Number(state.device.paperChangeTimeoutSec || 30),
+    waitIdle: state.device.paperChangeWaitIdle !== false,
+    enabled: true,
+    runOnLastPage: false,
+  };
+}
+
+function renderBatchPipelineEditor() {
+  const pipe = getBatchPipeline();
+  if ($('batch-pipeline-preset')) {
+    $('batch-pipeline-preset').value = BATCH_PIPELINE_PRESETS[pipe.presetKey] ? pipe.presetKey : 'custom';
+  }
+  if ($('batch-skip-done-pos')) $('batch-skip-done-pos').checked = Boolean(pipe.skipDefaultPageEndOrigin);
+  if ($('batch-unlock-on-retry')) $('batch-unlock-on-retry').checked = Boolean(pipe.unlockOnRetry);
+
+  const stageKeys = ['beforeBatch', 'beforePage', 'betweenPages', 'afterBatch'];
+  const typeLabelMap = {
+    gcode: '⚡ G-code',
+    delay: '⏱ 延时',
+    pause: '✋ 暂停确认',
+    patrol: '📐 自动巡边',
+  };
+
+  for (const stageKey of stageKeys) {
+    const listEl = $(`pipe-stage-${stageKey}`);
+    if (!listEl) continue;
+    const steps = pipe[stageKey] || [];
+    listEl.innerHTML = '';
+
+    if (steps.length === 0) {
+      listEl.innerHTML = '<div class="muted-cell">无步骤（可直接点上方按钮添加）</div>';
+      continue;
+    }
+
+    steps.forEach((step, idx) => {
+      const card = document.createElement('div');
+      card.className = `pipe-step-card${step.enabled === false ? ' is-disabled' : ''}`;
+      card.dataset.stepId = step.id;
+
+      const head = document.createElement('div');
+      head.className = 'pipe-step-head';
+
+      const chkEnable = document.createElement('input');
+      chkEnable.type = 'checkbox';
+      chkEnable.checked = step.enabled !== false;
+      chkEnable.title = '启用/禁用该步骤';
+      chkEnable.addEventListener('change', () => {
+        step.enabled = chkEnable.checked;
+        pipe.presetKey = 'custom';
+        saveAppState(state);
+        renderBatchPipelineEditor();
+      });
+
+      const badge = document.createElement('span');
+      badge.className = 'pipe-step-type';
+      badge.textContent = typeLabelMap[step.type] || step.type;
+
+      const nameInp = document.createElement('input');
+      nameInp.type = 'text';
+      nameInp.className = 'input-xs';
+      nameInp.style.flex = '1';
+      nameInp.style.minWidth = '110px';
+      nameInp.value = step.label || '';
+      nameInp.placeholder = '步骤说明（如 自动换纸）';
+      nameInp.addEventListener('input', () => {
+        step.label = nameInp.value;
+        pipe.presetKey = 'custom';
+        saveAppState(state);
+      });
+
+      const btnUp = document.createElement('button');
+      btnUp.type = 'button';
+      btnUp.className = 'btn btn-xs btn-ghost';
+      btnUp.textContent = '▲';
+      btnUp.disabled = idx === 0;
+      btnUp.addEventListener('click', () => {
+        if (idx <= 0) return;
+        [steps[idx - 1], steps[idx]] = [steps[idx], steps[idx - 1]];
+        pipe.presetKey = 'custom';
+        saveAppState(state);
+        renderBatchPipelineEditor();
+      });
+
+      const btnDown = document.createElement('button');
+      btnDown.type = 'button';
+      btnDown.className = 'btn btn-xs btn-ghost';
+      btnDown.textContent = '▼';
+      btnDown.disabled = idx === steps.length - 1;
+      btnDown.addEventListener('click', () => {
+        if (idx >= steps.length - 1) return;
+        [steps[idx + 1], steps[idx]] = [steps[idx], steps[idx + 1]];
+        pipe.presetKey = 'custom';
+        saveAppState(state);
+        renderBatchPipelineEditor();
+      });
+
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'btn btn-xs btn-danger';
+      btnDel.textContent = '删';
+      btnDel.addEventListener('click', () => {
+        pipe[stageKey] = steps.filter((s) => s.id !== step.id);
+        pipe.presetKey = 'custom';
+        saveAppState(state);
+        renderBatchPipelineEditor();
+      });
+
+      head.append(chkEnable, badge, nameInp, btnUp, btnDown, btnDel);
+      card.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'pipe-step-body';
+
+      if (step.type === 'gcode') {
+        const ta = document.createElement('textarea');
+        ta.className = 'pipe-gcode-ta mono';
+        ta.rows = 2;
+        ta.placeholder = '每行一条指令，严格原样发送，例如：\nG90G0 X0Y0';
+        ta.value = step.gcode || '';
+        ta.addEventListener('input', () => {
+          step.gcode = ta.value;
+          pipe.presetKey = 'custom';
+          saveAppState(state);
+          updateBatchPipelineSummaryUi();
+        });
+
+        const meta = document.createElement('div');
+        meta.className = 'pipe-step-meta';
+
+        const toLbl = document.createElement('label');
+        toLbl.className = 'inline-row';
+        const toInp = document.createElement('input');
+        toInp.type = 'number';
+        toInp.className = 'input-xs mono';
+        toInp.min = '3';
+        toInp.max = '300';
+        toInp.value = String(step.timeoutSec ?? 30);
+        toInp.addEventListener('input', () => {
+          step.timeoutSec = Math.max(3, Math.min(300, Number(toInp.value) || 30));
+          saveAppState(state);
+        });
+        toLbl.append('超时(秒)', toInp);
+
+        const idleLbl = document.createElement('label');
+        idleLbl.className = 'checkbox-inline compact-check';
+        const idleChk = document.createElement('input');
+        idleChk.type = 'checkbox';
+        idleChk.checked = step.waitIdle !== false;
+        idleChk.addEventListener('change', () => {
+          step.waitIdle = idleChk.checked;
+          saveAppState(state);
+        });
+        idleLbl.append(idleChk, 'ok后等Idle');
+
+        const testBtn = document.createElement('button');
+        testBtn.type = 'button';
+        testBtn.className = 'btn btn-xs btn-ghost';
+        testBtn.textContent = '▶ 测试发送';
+        testBtn.addEventListener('click', async () => {
+          if (!controller.isConnected) {
+            return showToast('请先连接设备或内置模拟器', 'warning');
+          }
+          try {
+            const firstRow = state.batchMode?.rows?.[0] || {};
+            await executeGcodeLines(step.gcode, {
+              timeoutSec: step.timeoutSec ?? 30,
+              waitIdle: step.waitIdle !== false,
+              ctx: { pageIndex: 0, totalPages: Math.max(1, pages.length), row: firstRow },
+            });
+            showToast(`步骤「${step.label || 'G-code'}」测试发送成功`, 'success');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+
+        meta.append(toLbl, idleLbl, testBtn);
+        body.append(ta, meta);
+      } else if (step.type === 'delay') {
+        const meta = document.createElement('div');
+        meta.className = 'pipe-step-meta';
+        const msInp = document.createElement('input');
+        msInp.type = 'number';
+        msInp.className = 'input-xs mono';
+        msInp.min = '0';
+        msInp.max = '60000';
+        msInp.step = '50';
+        msInp.value = String(step.delayMs ?? 300);
+        msInp.addEventListener('input', () => {
+          step.delayMs = Math.max(0, Math.min(60000, Number(msInp.value) || 0));
+          saveAppState(state);
+        });
+        meta.append('延时时长 (ms)', msInp);
+        body.append(meta);
+      } else if (step.type === 'pause') {
+        const pInp = document.createElement('input');
+        pInp.type = 'text';
+        pInp.className = 'input-xs';
+        pInp.placeholder = '可选弹窗提示文字（留空使用默认换纸提示）';
+        pInp.value = step.promptText || '';
+        pInp.addEventListener('input', () => {
+          step.promptText = pInp.value;
+          saveAppState(state);
+        });
+        body.append(pInp);
+      }
+
+      if (stageKey === 'betweenPages') {
+        const lastLbl = document.createElement('label');
+        lastLbl.className = 'checkbox-inline compact-check';
+        const lastChk = document.createElement('input');
+        lastChk.type = 'checkbox';
+        lastChk.checked = Boolean(step.runOnLastPage);
+        lastChk.addEventListener('change', () => {
+          step.runOnLastPage = lastChk.checked;
+          pipe.presetKey = 'custom';
+          saveAppState(state);
+          updateBatchPipelineSummaryUi();
+        });
+        lastLbl.append(lastChk, '最后一页写完后也执行（如最终吐纸）');
+        body.append(lastLbl);
+      }
+
+      card.appendChild(body);
+      listEl.appendChild(card);
+    });
+  }
+  updateBatchPipelineSummaryUi();
+}
+
+const openBatchDialog = (scrollToPipeline = false) => {
+  if (state.batchMode?.rawText) {
+    $('batch-csv-input').value = state.batchMode.rawText;
+  }
+  renderBatchFieldsHintAndPreview();
+  renderBatchPipelineEditor();
+  batchDialog.showModal();
+  if (scrollToPipeline) {
+    requestAnimationFrame(() => $('batch-pipeline-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  }
+};
+
+$('open-batch-dialog-btn').addEventListener('click', () => openBatchDialog(false));
+$('open-batch-pipeline-btn')?.addEventListener('click', () => openBatchDialog(true));
+
+$('batch-pipeline-apply-preset-btn')?.addEventListener('click', () => {
+  const key = $('batch-pipeline-preset')?.value || 'manual';
+  if (key === 'custom') return;
+  state.batchMode = state.batchMode || { enabled: false, rawText: '', columns: [], rows: [] };
+  state.batchMode.pipeline = createBatchPipelinePreset(key);
+  saveAppState(state);
+  renderBatchPipelineEditor();
+  showToast(`已套用批量编排预设：${BATCH_PIPELINE_PRESETS[key]?.name || key}`, 'success');
+});
+
+$('batch-skip-done-pos')?.addEventListener('change', (e) => {
+  const pipe = getBatchPipeline();
+  pipe.skipDefaultPageEndOrigin = e.target.checked;
+  saveAppState(state);
+});
+
+$('batch-unlock-on-retry')?.addEventListener('change', (e) => {
+  const pipe = getBatchPipeline();
+  pipe.unlockOnRetry = e.target.checked;
+  saveAppState(state);
+});
+
+document.querySelectorAll('[data-add-step]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const [stageKey, type] = String(btn.dataset.addStep || '').split(':');
+    const pipe = getBatchPipeline();
+    if (!Array.isArray(pipe[stageKey])) return;
+    pipe[stageKey].push(makeDefaultPipelineStep(type, stageKey));
+    pipe.presetKey = 'custom';
+    saveAppState(state);
+    renderBatchPipelineEditor();
+  });
+});
 
 const renderBatchFieldsHintAndPreview = () => {
   const fieldNames = (state.elements || [])
@@ -2529,13 +3147,7 @@ const renderBatchFieldsHintAndPreview = () => {
   return parsed;
 };
 
-$('open-batch-dialog-btn').addEventListener('click', () => {
-  if (state.batchMode?.rawText) {
-    $('batch-csv-input').value = state.batchMode.rawText;
-  }
-  renderBatchFieldsHintAndPreview();
-  batchDialog.showModal();
-});
+// ---- 批量打开弹窗替换掉原旧单一监听器 ----
 
 $('batch-csv-input').addEventListener('input', renderBatchFieldsHintAndPreview);
 
@@ -2572,7 +3184,8 @@ $('batch-fill-sample-btn').addEventListener('click', () => {
 });
 
 $('batch-disable-btn').addEventListener('click', () => {
-  state.batchMode = { enabled: false, rawText: $('batch-csv-input').value, columns: [], rows: [] };
+  const pipeline = getBatchPipeline();
+  state.batchMode = { enabled: false, rawText: $('batch-csv-input').value, columns: [], rows: [], pipeline };
   batchDialog.close();
   activePageIndex = 0;
   rebuildDocument({ resetPlayback: true });
@@ -2585,7 +3198,8 @@ $('batch-apply-btn').addEventListener('click', () => {
   if (parsed.rows.length === 0) {
     return showToast('请输入至少一行有效数据（包含首行列名）', 'warning');
   }
-  state.batchMode = { enabled: true, rawText, columns: parsed.columns, rows: parsed.rows };
+  const pipeline = getBatchPipeline();
+  state.batchMode = { enabled: true, rawText, columns: parsed.columns, rows: parsed.rows, pipeline };
   batchDialog.close();
   activePageIndex = 0;
   rebuildDocument({ resetPlayback: true });
@@ -2710,16 +3324,83 @@ controller.addEventListener('jobdone', () => {
   }
 });
 
-// ---- 书写控制、批量换纸连写、巡边与点动 ----
+// ---- 书写控制、可编排批量流水线、异常恢复与点动 ----
 const paperSwapDialog = $('paper-swap-dialog');
 let swapResolveFn = null;
 
-function promptPaperSwap(finishedIdx, nextIdx, totalCount) {
+function expandGcodeTemplate(rawText, ctx = {}) {
+  const text = String(rawText ?? '');
+  const pageNum = (ctx.pageIndex ?? 0) + 1;
+  const nextPageNum = Math.min(ctx.totalPages ?? pageNum, pageNum + 1);
+  const totalPages = ctx.totalPages ?? 1;
+  const row = ctx.row && typeof ctx.row === 'object' ? ctx.row : {};
+  return text.replace(/\{\{([^}]+)\}\}/g, (full, rawKey) => {
+    const key = String(rawKey || '').trim();
+    if (key === 'page') return String(pageNum);
+    if (key === 'nextPage') return String(nextPageNum);
+    if (key === 'total') return String(totalPages);
+    if (key in row) return String(row[key] ?? '');
+    return full;
+  });
+}
+
+async function executeGcodeLines(rawText, { timeoutSec = 30, waitIdle = true, ctx = {} } = {}) {
+  const expanded = expandGcodeTemplate(rawText, ctx);
+  const lines = expanded
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith(';') && !l.startsWith('('));
+  if (lines.length === 0) return [];
+  const timeoutMs = Math.max(3000, Number(timeoutSec || 30) * 1000);
+  const allResponses = [];
+  for (const rawLine of lines) {
+    // 严格原样发送（如 G90G0 X0Y0，不自动补/删空格）
+    try {
+      const resp = await controller.sendCommand(rawLine, { timeoutMs });
+      allResponses.push(...resp);
+    } catch (err) {
+      if (err?.customRule?.action === 'warn') {
+        showToast(err.message, 'warning');
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (waitIdle) {
+    await controller.waitForIdle(timeoutMs);
+  }
+  return allResponses;
+}
+
+function promptPaperSwap(finishedIdx, nextIdx, totalCount, opts = {}) {
   return new Promise((resolve) => {
     swapResolveFn = resolve;
+    const isErr = Boolean(opts.errorText);
     const nextPage = pages[nextIdx];
-    $('swap-dialog-title').textContent = `第 ${finishedIdx + 1} / ${totalCount} 页已完成，请更换第 ${nextIdx + 1} 页纸张`;
-    $('swap-dialog-meta').textContent = `下一页预览：${nextPage?.charCount || 0} 字 · ${nextPage?.strokes?.length || 0} 笔`;
+    $('swap-dialog-title').textContent =
+      opts.title || `第 ${finishedIdx + 1} / ${totalCount} 页已完成，请更换第 ${nextIdx + 1} 页纸张`;
+    $('swap-dialog-meta').textContent =
+      opts.meta || `下一页预览：${nextPage?.charCount || 0} 字 · ${nextPage?.strokes?.length || 0} 笔`;
+
+    const errEl = $('swap-error-banner');
+    if (errEl) {
+      errEl.textContent = opts.errorText || '';
+      errEl.classList.toggle('hidden', !isErr);
+    }
+    const hintEl = $('swap-dialog-hint');
+    if (hintEl) {
+      hintEl.textContent =
+        opts.hint ||
+        '笔头已抬笔并按归位配置复位。请放好下一页纸张后，可先点击「巡边校准」确认对齐，再点「换好纸，写下一页」。';
+    }
+    $('swap-unlock-wrap')?.classList.toggle('hidden', !isErr);
+    if ($('swap-unlock-before-retry')) {
+      $('swap-unlock-before-retry').checked = Boolean(opts.unlockOnRetry);
+    }
+    $('swap-retry-step-btn')?.classList.toggle('hidden', !isErr);
+    if ($('swap-next-btn')) {
+      $('swap-next-btn').textContent = isErr ? '▶ 跳过此步，写下一页' : '▶ 换好纸，写下一页';
+    }
     paperSwapDialog.showModal();
   });
 }
@@ -2731,6 +3412,7 @@ const finishSwapChoice = (choice) => {
   fn?.(choice);
 };
 
+$('swap-retry-step-btn')?.addEventListener('click', () => finishSwapChoice('retry_step'));
 $('swap-next-btn').addEventListener('click', () => finishSwapChoice('next'));
 $('swap-retry-btn').addEventListener('click', () => finishSwapChoice('retry'));
 $('swap-skip-btn').addEventListener('click', () => finishSwapChoice('skip'));
@@ -2748,6 +3430,89 @@ $('swap-patrol-btn').addEventListener('click', async () => {
   }
 });
 
+async function runPipelineStage(stageKey, ctx) {
+  const pipe = getBatchPipeline();
+  const steps = (pipe[stageKey] || []).filter((s) => s.enabled !== false);
+  const { pageIndex, totalPages, isLastPage } = ctx;
+
+  for (const step of steps) {
+    if (stageKey === 'betweenPages' && isLastPage && !step.runOnLastPage) {
+      continue;
+    }
+
+    while (true) {
+      try {
+        if (step.type === 'gcode') {
+          await executeGcodeLines(step.gcode, {
+            timeoutSec: step.timeoutSec ?? 30,
+            waitIdle: step.waitIdle !== false,
+            ctx,
+          });
+          break;
+        }
+        if (step.type === 'delay') {
+          const ms = Math.max(0, Number(step.delayMs || 0));
+          if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+          break;
+        }
+        if (step.type === 'patrol') {
+          const targetPage = pages[pageIndex];
+          if (targetPage?.strokes?.length > 0) {
+            const pLines = generatePatrolGcode(targetPage.bounds, targetPage.widthMm, targetPage.heightMm, state.device);
+            await controller.runJob(pLines);
+          }
+          break;
+        }
+        if (step.type === 'pause') {
+          const nextIdx = stageKey === 'betweenPages' ? Math.min(totalPages - 1, pageIndex + 1) : pageIndex;
+          const customTitle =
+            stageKey === 'betweenPages'
+              ? `第 ${pageIndex + 1} / ${totalPages} 页已完成，请更换第 ${nextIdx + 1} 页纸张`
+              : `步骤「${step.label || '暂停确认'}」（第 ${pageIndex + 1} / ${totalPages} 页）`;
+          const choice = await promptPaperSwap(pageIndex, nextIdx, totalPages, {
+            title: customTitle,
+            hint: step.promptText?.trim() || undefined,
+          });
+          if (choice === 'abort') return 'abort';
+          if (choice === 'retry') return 'retry_page';
+          if (choice === 'skip') return 'skip_page';
+          break;
+        }
+        break;
+      } catch (err) {
+        const rule = err?.customRule;
+        if (rule?.action === 'warn') {
+          showToast(err.message, 'warning');
+          break;
+        }
+        if (rule?.action === 'pause_refill') {
+          const nextIdx = Math.min(totalPages - 1, pageIndex + 1);
+          const detailMsg = err.lastMsg ? `${err.message} | ${err.lastMsg}` : err.message;
+          const choice = await promptPaperSwap(pageIndex, nextIdx, totalPages, {
+            title: `第 ${pageIndex + 1} / ${totalPages} 页执行异常：${rule.label || err.grblCode || '需要处理'}`,
+            errorText: detailMsg,
+            meta: `出错步骤：${step.label || step.type} (${step.gcode || ''})`,
+            hint: '请检查纸仓补纸或清除卡纸后，点击下方「🔄 已补纸，重试当前步骤」自动续写剩余页面。',
+            unlockOnRetry: Boolean(pipe.unlockOnRetry),
+          });
+          if (choice === 'abort') return 'abort';
+          if (choice === 'retry') return 'retry_page';
+          if (choice === 'skip') return 'skip_page';
+          if (choice === 'next') break;
+          if (choice === 'retry_step') {
+            if ($('swap-unlock-before-retry')?.checked) {
+              await controller.unlock().catch(() => {});
+            }
+            continue;
+          }
+        }
+        throw err;
+      }
+    }
+  }
+  return 'continue';
+}
+
 $('start-batch-write-btn').addEventListener('click', async () => {
   if (!controller.isConnected) {
     showToast('请先连接控制板（或切换到“内置模拟器”试跑）', 'warning');
@@ -2757,40 +3522,80 @@ $('start-batch-write-btn').addEventListener('click', async () => {
     showToast('当前仅有 1 页，请直接点“开始书写当前页”', 'info');
     return;
   }
+
+  const pipeline = getBatchPipeline();
+  const batchRows = state.batchMode?.rows || [];
   batchWriteActive = true;
   let idx = activePageIndex;
   let completed = 0;
+
   try {
+    const beforeAct = await runPipelineStage('beforeBatch', {
+      pageIndex: idx,
+      totalPages: pages.length,
+      isLastPage: idx + 1 >= pages.length,
+      row: batchRows[idx] || {},
+    });
+    if (beforeAct === 'abort') {
+      showToast('已终止批量书写', 'warning');
+      return;
+    }
+
     while (idx < pages.length) {
       activePageIndex = idx;
       renderPageTabs();
       showActivePage({ resetPlayback: true });
 
-      const gcode = generatePageGcode(pages[idx], state.device);
+      const ctx = {
+        pageIndex: idx,
+        totalPages: pages.length,
+        isLastPage: idx + 1 >= pages.length,
+        row: batchRows[idx] || {},
+      };
+
+      const preAct = await runPipelineStage('beforePage', ctx);
+      if (preAct === 'abort') {
+        showToast(`已终止批量书写（已完成 ${completed} 页）`, 'warning');
+        return;
+      }
+      if (preAct === 'retry_page') continue;
+      if (preAct === 'skip_page') {
+        idx++;
+        continue;
+      }
+
+      const gcode = generatePageGcode(pages[idx], state.device, {
+        skipDonePos: Boolean(pipeline.skipDefaultPageEndOrigin),
+      });
       if ((gcode.lines || []).length > 0) {
         await controller.runJob(gcode.lines);
         completed++;
       }
 
-      if (idx + 1 >= pages.length) {
-        showToast(`批量全部 ${pages.length} 页书写完成！`, 'success');
-        break;
-      }
-
-      const choice = await promptPaperSwap(idx, idx + 1, pages.length);
-      if (choice === 'abort') {
+      const betweenAct = await runPipelineStage('betweenPages', ctx);
+      if (betweenAct === 'abort') {
         showToast(`已终止批量书写（已完成 ${completed} 页）`, 'warning');
-        break;
+        return;
       }
-      if (choice === 'retry') {
-        continue;
-      }
-      if (choice === 'skip') {
+      if (betweenAct === 'retry_page') continue;
+      if (betweenAct === 'skip_page') {
         idx += 2;
         continue;
       }
+
+      if (idx + 1 >= pages.length) {
+        break;
+      }
       idx++;
     }
+
+    await runPipelineStage('afterBatch', {
+      pageIndex: Math.max(0, pages.length - 1),
+      totalPages: pages.length,
+      isLastPage: true,
+      row: batchRows[pages.length - 1] || {},
+    });
+    showToast(`批量全部 ${pages.length} 页书写完成！`, 'success');
   } catch (err) {
     if (!String(err.message).includes('停止')) {
       showToast(`批量书写中断：${err.message}`, 'error');
@@ -3007,7 +3812,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && /^https?
 
 // ---- 面向 AI Agent 与自动化测试的结构化 API (window.MakeDieWrite & WebMCP) ----
 const MakeDieWriteApi = {
-  version: '20261208r12',
+  version: '20261210r13',
 
   getState() {
     const page = pages[activePageIndex];
@@ -3222,8 +4027,52 @@ const MakeDieWriteApi = {
     return this.getState();
   },
 
-  async sendCommand(cmd) {
-    return controller.sendCommand(cmd);
+  async sendCommand(cmd, opts = {}) {
+    return controller.sendCommand(cmd, opts);
+  },
+
+  async changePaper() {
+    const cmdText = String(state.device.paperChangeCmd || '').trim() || 'G90G0 X0Y0';
+    return executeGcodeLines(cmdText, {
+      timeoutSec: state.device.paperChangeTimeoutSec ?? 30,
+      waitIdle: state.device.paperChangeWaitIdle !== false,
+    });
+  },
+
+  async runGcodeStep(gcodeText, opts = {}) {
+    return executeGcodeLines(gcodeText, opts);
+  },
+
+  getCustomErrors() {
+    return structuredClone(state.device.customErrors || []);
+  },
+
+  setCustomErrors(rules = []) {
+    state.device.customErrors = (Array.isArray(rules) ? rules : []).map(normalizeCustomErrorRule);
+    controller.setCustomErrors(state.device.customErrors);
+    saveAppState(state);
+    renderCustomErrorsList();
+    return this.getCustomErrors();
+  },
+
+  getBatchPipeline() {
+    return structuredClone(getBatchPipeline());
+  },
+
+  setBatchPipeline(pipelineOrPreset) {
+    state.batchMode = state.batchMode || { enabled: false, rawText: '', columns: [], rows: [] };
+    state.batchMode.pipeline =
+      typeof pipelineOrPreset === 'string'
+        ? createBatchPipelinePreset(pipelineOrPreset)
+        : normalizeBatchPipeline(pipelineOrPreset);
+    saveAppState(state);
+    renderBatchPipelineEditor();
+    return this.getBatchPipeline();
+  },
+
+  _simSetPaperOut(failCount = 1, cmd = 'G90G0 X0Y0', failCode = 90) {
+    simTransport.setMockPaperOut(failCount, cmd, failCode);
+    return { ...simTransport.mockPaperConfig };
   },
 
   async startWrite() {
@@ -3279,6 +4128,12 @@ const MakeDieWriteApi = {
       { name: 'patrol', description: 'Run pen-up bounding box perimeter patrol on current page' },
       { name: 'startWrite', description: 'Stream current page G-code to connected plotter' },
       { name: 'stopWrite', description: 'Send soft-reset E-stop (0x18) + $X unlock' },
+      { name: 'changePaper', description: 'Send configured paper-change G-code macro verbatim and wait for feedback' },
+      { name: 'getCustomErrors', description: 'Get machine custom Grbl error code rules (e.g. error:90 paper out)' },
+      { name: 'setCustomErrors', description: 'Configure custom Grbl error code mappings and recovery actions' },
+      { name: 'getBatchPipeline', description: 'Get multi-stage batch G-code execution pipeline' },
+      { name: 'setBatchPipeline', description: 'Set batch G-code pipeline from preset key or custom stage definition' },
+      { name: 'runGcodeStep', description: 'Send arbitrary verbatim G-code lines and wait for ok/Idle' },
     ];
   },
 };

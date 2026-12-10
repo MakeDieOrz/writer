@@ -53,6 +53,160 @@ export const SPEED_PROFILES = {
   },
 };
 
+export const DEFAULT_AUTOFEED_ERRORS = [
+  {
+    id: 'err_90',
+    code: 'error:90',
+    msgMatch: 'error=90',
+    label: '缺纸（自动换纸失败，请补纸）',
+    action: 'pause_refill',
+    enabled: true,
+  },
+];
+
+export const BATCH_PIPELINE_PRESETS = {
+  manual: {
+    name: '手动弹窗换纸（默认）',
+    skipDefaultPageEndOrigin: false,
+    unlockOnRetry: false,
+    beforeBatch: [],
+    beforePage: [],
+    betweenPages: [
+      {
+        id: 'st_manual_pause',
+        type: 'pause',
+        label: '手动换纸确认',
+        promptText: '',
+        enabled: true,
+        runOnLastPage: false,
+      },
+    ],
+    afterBatch: [],
+  },
+  autofeed_between: {
+    name: '自动换页（页间发送 G90G0 X0Y0 等反馈）',
+    skipDefaultPageEndOrigin: true,
+    unlockOnRetry: false,
+    beforeBatch: [],
+    beforePage: [],
+    betweenPages: [
+      {
+        id: 'st_af_change',
+        type: 'gcode',
+        label: '自动换纸',
+        gcode: 'G90G0 X0Y0',
+        timeoutSec: 30,
+        waitIdle: true,
+        enabled: true,
+        runOnLastPage: false,
+      },
+      {
+        id: 'st_af_wait',
+        type: 'delay',
+        label: '稳纸延时',
+        delayMs: 300,
+        enabled: true,
+        runOnLastPage: false,
+      },
+    ],
+    afterBatch: [],
+  },
+  autofeed_full: {
+    name: '全自动（批前上纸 + 页间换纸 + 末页吐纸）',
+    skipDefaultPageEndOrigin: true,
+    unlockOnRetry: false,
+    beforeBatch: [
+      {
+        id: 'st_af_load',
+        type: 'gcode',
+        label: '首张自动上纸',
+        gcode: 'G90G0 X0Y0',
+        timeoutSec: 30,
+        waitIdle: true,
+        enabled: true,
+      },
+    ],
+    beforePage: [],
+    betweenPages: [
+      {
+        id: 'st_af_each',
+        type: 'gcode',
+        label: '自动换纸/吐纸',
+        gcode: 'G90G0 X0Y0',
+        timeoutSec: 30,
+        waitIdle: true,
+        enabled: true,
+        runOnLastPage: true,
+      },
+      {
+        id: 'st_af_delay',
+        type: 'delay',
+        label: '稳纸延时',
+        delayMs: 300,
+        enabled: true,
+        runOnLastPage: true,
+      },
+    ],
+    afterBatch: [],
+  },
+};
+
+function normalizePipelineStep(step, idx = 0) {
+  const validTypes = new Set(['gcode', 'delay', 'pause', 'patrol']);
+  const type = validTypes.has(step?.type) ? step.type : 'gcode';
+  return {
+    id: String(step?.id || `step_${Date.now().toString(36)}_${idx}`),
+    type,
+    label: String(step?.label || ''),
+    gcode: typeof step?.gcode === 'string' ? step.gcode : type === 'gcode' ? 'G90G0 X0Y0' : '',
+    timeoutSec: Math.max(3, Math.min(300, Number(step?.timeoutSec ?? 30) || 30)),
+    waitIdle: step?.waitIdle !== false,
+    delayMs: Math.max(0, Math.min(60000, Number(step?.delayMs ?? 300) || 0)),
+    promptText: String(step?.promptText || ''),
+    enabled: step?.enabled !== false,
+    runOnLastPage: Boolean(step?.runOnLastPage),
+  };
+}
+
+export function createBatchPipelinePreset(presetKey = 'manual') {
+  const src = BATCH_PIPELINE_PRESETS[presetKey] || BATCH_PIPELINE_PRESETS.manual;
+  return {
+    presetKey: BATCH_PIPELINE_PRESETS[presetKey] ? presetKey : 'manual',
+    skipDefaultPageEndOrigin: Boolean(src.skipDefaultPageEndOrigin),
+    unlockOnRetry: Boolean(src.unlockOnRetry),
+    beforeBatch: (src.beforeBatch || []).map((s, i) => normalizePipelineStep(s, i)),
+    beforePage: (src.beforePage || []).map((s, i) => normalizePipelineStep(s, i)),
+    betweenPages: (src.betweenPages || []).map((s, i) => normalizePipelineStep(s, i)),
+    afterBatch: (src.afterBatch || []).map((s, i) => normalizePipelineStep(s, i)),
+  };
+}
+
+export function normalizeBatchPipeline(raw) {
+  if (!raw || typeof raw !== 'object') return createBatchPipelinePreset('manual');
+  const presetKey = raw.presetKey || 'custom';
+  return {
+    presetKey,
+    skipDefaultPageEndOrigin: Boolean(raw.skipDefaultPageEndOrigin),
+    unlockOnRetry: Boolean(raw.unlockOnRetry),
+    beforeBatch: Array.isArray(raw.beforeBatch) ? raw.beforeBatch.map(normalizePipelineStep) : [],
+    beforePage: Array.isArray(raw.beforePage) ? raw.beforePage.map(normalizePipelineStep) : [],
+    betweenPages: Array.isArray(raw.betweenPages) ? raw.betweenPages.map(normalizePipelineStep) : [],
+    afterBatch: Array.isArray(raw.afterBatch) ? raw.afterBatch.map(normalizePipelineStep) : [],
+  };
+}
+
+export function normalizeCustomErrorRule(rule, idx = 0) {
+  const actions = new Set(['pause_refill', 'abort', 'warn']);
+  return {
+    id: String(rule?.id || `err_${Date.now().toString(36)}_${idx}`),
+    code: String(rule?.code || '').trim(),
+    msgMatch: String(rule?.msgMatch || '').trim(),
+    label: String(rule?.label || '').trim() || '自定义固件异常',
+    action: actions.has(rule?.action) ? rule.action : 'pause_refill',
+    enabled: rule?.enabled !== false,
+  };
+}
+
 export const DEVICE_PRESETS = {
   grbl_esp32_stepper: {
     presetName: '通用 Grbl_ESP32（步进 Z 轴）',
@@ -94,6 +248,10 @@ export const DEVICE_PRESETS = {
     autoSetOrigin: false,
     writeDonePos: 'origin',
     customEndGcode: '',
+    paperChangeCmd: '',
+    paperChangeTimeoutSec: 30,
+    paperChangeWaitIdle: true,
+    customErrors: [],
   },
   grbl_esp32_servo: {
     presetName: '通用 Grbl_ESP32（舵机 / 电磁铁 M3）',
@@ -134,6 +292,54 @@ export const DEVICE_PRESETS = {
     autoSetOrigin: false,
     writeDonePos: 'origin',
     customEndGcode: '',
+    paperChangeCmd: '',
+    paperChangeTimeoutSec: 30,
+    paperChangeWaitIdle: true,
+    customErrors: [],
+  },
+  grbl_esp32_autofeed: {
+    presetName: 'Grbl_ESP32（自动换页衍生型号）',
+    baudRate: 115200,
+    sendMode: 'buffered',
+    wifiHost: '192.168.1.100',
+    wifiHttpPort: 80,
+    wifiWsPort: 81,
+    bluetoothProfile: 'auto',
+    bluetoothMtu: 20,
+    penType: 'stepper',
+    penUp: 0,
+    penDown: -2.0,
+    penSpeed: 7000,
+    pauseTime: 0,
+    customPenUp: 'G0 Z0',
+    customPenDown: 'G1 Z-2 F5000',
+    speedProfile: 'standard',
+    writeSpeed: 8000,
+    travelSpeed: 10000,
+    simplifyToleranceMm: 0.1,
+    connectGapMm: 0.5,
+    compactGcode: true,
+    pauseOnPenUp: false,
+    optimizeBoxOrder: true,
+    rapidMode: 'G0',
+    jogStepMm: 10,
+    jogFeed: 5000,
+    directionPreset: 'vertical_down_neg',
+    pageXAxis: 'X',
+    pageXSign: 1,
+    pageYAxis: 'Y',
+    pageYSign: -1,
+    originCorner: 'top-left',
+    flip180: false,
+    offsetX: 0,
+    offsetY: 0,
+    autoSetOrigin: false,
+    writeDonePos: 'none',
+    customEndGcode: '',
+    paperChangeCmd: 'G90G0 X0Y0',
+    paperChangeTimeoutSec: 30,
+    paperChangeWaitIdle: true,
+    customErrors: DEFAULT_AUTOFEED_ERRORS.map((e) => ({ ...e })),
   },
 };
 
@@ -277,6 +483,21 @@ export function loadAppState() {
         ...DEVICE_PRESETS.grbl_esp32_stepper,
         ...(parsed.device || {}),
       });
+      sanitizedDevice.paperChangeCmd =
+        typeof sanitizedDevice.paperChangeCmd === 'string' ? sanitizedDevice.paperChangeCmd : '';
+      sanitizedDevice.paperChangeTimeoutSec = Math.max(
+        3,
+        Math.min(300, Number(sanitizedDevice.paperChangeTimeoutSec ?? 30) || 30)
+      );
+      sanitizedDevice.paperChangeWaitIdle = sanitizedDevice.paperChangeWaitIdle !== false;
+      sanitizedDevice.customErrors = Array.isArray(sanitizedDevice.customErrors)
+        ? sanitizedDevice.customErrors.map(normalizeCustomErrorRule)
+        : [];
+
+      const customDevicePresets =
+        parsed.customDevicePresets && typeof parsed.customDevicePresets === 'object'
+          ? parsed.customDevicePresets
+          : {};
 
       let storedMode = 'auto';
       try {
@@ -288,9 +509,19 @@ export function loadAppState() {
       }
 
       const safePresetKey =
-        parsed.devicePresetKey && DEVICE_PRESETS[parsed.devicePresetKey]
+        parsed.devicePresetKey &&
+        (DEVICE_PRESETS[parsed.devicePresetKey] || customDevicePresets[parsed.devicePresetKey])
           ? parsed.devicePresetKey
           : 'grbl_esp32_stepper';
+
+      const rawBatch = parsed.batchMode || { enabled: false, rawText: '', columns: [], rows: [] };
+      const batchMode = {
+        enabled: Boolean(rawBatch.enabled),
+        rawText: typeof rawBatch.rawText === 'string' ? rawBatch.rawText : '',
+        columns: Array.isArray(rawBatch.columns) ? rawBatch.columns : [],
+        rows: Array.isArray(rawBatch.rows) ? rawBatch.rows : [],
+        pipeline: normalizeBatchPipeline(rawBatch.pipeline),
+      };
 
       return {
         stateVersion: STATE_VERSION,
@@ -302,9 +533,10 @@ export function loadAppState() {
             : DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
         background: { ...DEFAULT_BG_CONFIG, ...(parsed.background || {}) },
         devicePresetKey: safePresetKey,
+        customDevicePresets,
         device: sanitizedDevice,
         layout,
-        batchMode: parsed.batchMode || { enabled: false, rawText: '', columns: [], rows: [] },
+        batchMode,
         showTravelPaths: parsed.showTravelPaths !== false,
       };
     }
@@ -319,12 +551,20 @@ export function loadAppState() {
     signerBindings: DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
     background: { ...DEFAULT_BG_CONFIG },
     devicePresetKey: 'grbl_esp32_stepper',
+    customDevicePresets: {},
     device: {
       ...DEVICE_PRESETS.grbl_esp32_stepper,
+      customErrors: [],
       transportMode: hasSerial ? 'serial' : 'wifi',
     },
     layout: { ...DEFAULT_LAYOUT_CONFIG },
-    batchMode: { enabled: false, rawText: '', columns: [], rows: [] },
+    batchMode: {
+      enabled: false,
+      rawText: '',
+      columns: [],
+      rows: [],
+      pipeline: createBatchPipelinePreset('manual'),
+    },
     showTravelPaths: true,
   };
 }
@@ -339,6 +579,7 @@ export function saveAppState(state) {
         signerBindings: state.signerBindings,
         background: state.background,
         devicePresetKey: state.devicePresetKey,
+        customDevicePresets: state.customDevicePresets || {},
         device: state.device,
         layout: state.layout,
         batchMode: state.batchMode,
@@ -348,6 +589,37 @@ export function saveAppState(state) {
   } catch {
     // ignore quota errors
   }
+}
+
+export function exportDeviceConfigJson(device, presetName = '自定义机器预设') {
+  return JSON.stringify(
+    {
+      format: 'makedie-write-device-config-v1',
+      presetName,
+      device: device || {},
+    },
+    null,
+    2
+  );
+}
+
+export function parseDeviceConfigJson(jsonText) {
+  const data = JSON.parse(jsonText);
+  const dev = data?.device || data;
+  if (!dev || typeof dev !== 'object' || (!dev.penType && !dev.paperChangeCmd && !dev.writeSpeed)) {
+    throw new Error('无效的机器配置 JSON 文件');
+  }
+  const clean = sanitizeDeviceAxes({
+    ...DEVICE_PRESETS.grbl_esp32_stepper,
+    ...dev,
+  });
+  clean.customErrors = Array.isArray(clean.customErrors)
+    ? clean.customErrors.map(normalizeCustomErrorRule)
+    : [];
+  return {
+    presetName: String(data?.presetName || dev.presetName || '导入机器预设').trim(),
+    device: clean,
+  };
 }
 
 export function detectDirectionPreset(deviceConfig) {
