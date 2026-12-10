@@ -449,6 +449,22 @@ function normalizeElement(el) {
   };
 }
 
+export function createDocPage(elements = [], id = null) {
+  return {
+    id: String(id || `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
+    elements: Array.isArray(elements) ? elements.map(normalizeElement) : [],
+  };
+}
+
+export function normalizeDocPages(rawPages, fallbackElements = []) {
+  if (Array.isArray(rawPages) && rawPages.length > 0) {
+    return rawPages.map((pg, idx) =>
+      createDocPage(Array.isArray(pg?.elements) ? pg.elements : [], pg?.id || `pg_${idx + 1}`)
+    );
+  }
+  return [createDocPage(fallbackElements && fallbackElements.length > 0 ? fallbackElements : [createFullPageTextBox('')], 'pg_1')];
+}
+
 export function loadAppState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -523,10 +539,13 @@ export function loadAppState() {
         pipeline: normalizeBatchPipeline(rawBatch.pipeline),
       };
 
+      const docPages = normalizeDocPages(parsed.docPages, elements);
+
       return {
         stateVersion: STATE_VERSION,
         theme: storedMode,
-        elements,
+        docPages,
+        elements: docPages[0].elements,
         signerBindings:
           Array.isArray(parsed.signerBindings)
             ? parsed.signerBindings.map((b) => ({ offsetXMm: 0, offsetYMm: 0, ...b }))
@@ -544,10 +563,12 @@ export function loadAppState() {
     // ignore corrupted local storage
   }
   const hasSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
+  const initPages = normalizeDocPages(null, [createFullPageTextBox(SAMPLE_TEXT)]);
   return {
     stateVersion: STATE_VERSION,
     theme: 'auto',
-    elements: [createFullPageTextBox(SAMPLE_TEXT)],
+    docPages: initPages,
+    elements: initPages[0].elements,
     signerBindings: DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b })),
     background: { ...DEFAULT_BG_CONFIG },
     devicePresetKey: 'grbl_esp32_stepper',
@@ -571,11 +592,15 @@ export function loadAppState() {
 
 export function saveAppState(state) {
   try {
+    const docPages = Array.isArray(state.docPages) && state.docPages.length > 0
+      ? state.docPages
+      : normalizeDocPages(null, state.elements || []);
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
         stateVersion: STATE_VERSION,
-        elements: state.elements,
+        docPages,
+        elements: docPages[0]?.elements || state.elements || [],
         signerBindings: state.signerBindings,
         background: state.background,
         devicePresetKey: state.devicePresetKey,
@@ -745,6 +770,9 @@ export async function clearBackgroundImage() {
 // ---- 模板 / 页面 JSON 导出 / 导入 ----
 
 export function exportReceiptTemplateJson(state, bgDataUrl) {
+  const docPages = Array.isArray(state.docPages) && state.docPages.length > 0
+    ? state.docPages
+    : normalizeDocPages(null, state.elements || []);
   const payload = {
     format: 'grbl-writer-form-template-v2',
     paperPreset: state.layout.paperPreset,
@@ -754,7 +782,8 @@ export function exportReceiptTemplateJson(state, bgDataUrl) {
     pageGuideStyle: state.layout.pageGuideStyle,
     background: state.background,
     backgroundImageDataUrl: bgDataUrl || null,
-    elements: state.elements || [],
+    docPages,
+    elements: docPages[0]?.elements || state.elements || [],
     signerBindings: state.signerBindings || [],
   };
   return JSON.stringify(payload, null, 2);
@@ -762,17 +791,22 @@ export function exportReceiptTemplateJson(state, bgDataUrl) {
 
 export function parseReceiptTemplateJson(jsonText) {
   const data = JSON.parse(jsonText);
-  const rawEls = Array.isArray(data?.elements)
-    ? data.elements
-    : Array.isArray(data?.textBoxes)
-      ? data.textBoxes
-      : null;
-  if (!rawEls) {
-    throw new Error('无效的模板 JSON：缺少 elements 或 textBoxes 字段');
+  const rawDocPages = Array.isArray(data?.docPages) && data.docPages.length > 0 ? data.docPages : null;
+  const rawEls = rawDocPages
+    ? rawDocPages[0]?.elements || []
+    : Array.isArray(data?.elements)
+      ? data.elements
+      : Array.isArray(data?.textBoxes)
+        ? data.textBoxes
+        : null;
+  if (!rawEls && !rawDocPages) {
+    throw new Error('无效的模板 JSON：缺少 docPages、elements 或 textBoxes 字段');
   }
+  const normalizedEls = (rawEls || []).map(normalizeElement);
   return {
     ...data,
-    elements: rawEls.map(normalizeElement),
+    docPages: normalizeDocPages(rawDocPages, normalizedEls),
+    elements: normalizedEls,
   };
 }
 

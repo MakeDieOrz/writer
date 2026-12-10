@@ -918,9 +918,10 @@ function typesetSingleTemplate({
 
 /**
  * 统一组件式排版引擎：
- * 支持单模板混排（全页文本、收据字段、单签名 KV、多签名流式容器、SVG），也支持传入 `batchRows` 一键展开批量多页套打。
+ * 支持 Word 式多页独立画布 (`docPages`)、单模板混排（全页文本、收据字段、单签名 KV、多签名流式容器、SVG），也支持传入 `batchRows` 一键展开批量多页套打。
  */
 export function typesetDocument({
+  docPages = null,
   elements,
   textBoxes,
   layoutConfig = {},
@@ -939,13 +940,13 @@ export function typesetDocument({
   const rng = mulberry32(Number(layoutConfig.randomSeed || 2026));
 
   const pages = [];
-  const ensurePage = (idx) => {
+  const ensurePage = (idx, pageGuides = guides) => {
     while (pages.length <= idx) {
       pages.push({
         pageIndex: pages.length,
         widthMm,
         heightMm,
-        guides,
+        guides: pageGuides,
         textBoxes: [],
         strokes: [],
         charCount: 0,
@@ -973,6 +974,29 @@ export function typesetDocument({
       });
       for (let pi = pageOffset; pi < pages.length; pi++) {
         pages[pi].batchRowIndex = rIdx;
+      }
+    }
+  } else if (Array.isArray(docPages) && docPages.length > 0) {
+    for (let dIdx = 0; dIdx < docPages.length; dIdx++) {
+      const pageOffset = pages.length;
+      const pageEls = Array.isArray(docPages[dIdx]?.elements) ? docPages[dIdx].elements : [];
+      const pageGuides = buildPageGuides(layoutConfig, widthMm, heightMm, pageEls);
+      typesetSingleTemplate({
+        list: pageEls,
+        widthMm,
+        heightMm,
+        guides: pageGuides,
+        layoutConfig,
+        signerBindings,
+        fontEngine,
+        rng,
+        ensurePage: (i) => ensurePage(i, pageGuides),
+        pageOffset,
+      });
+      for (let pi = pageOffset; pi < pages.length; pi++) {
+        pages[pi].docPageIndex = dIdx;
+        pages[pi].docPageSubIndex = pi - pageOffset;
+        pages[pi].guides = pageGuides;
       }
     }
   } else {

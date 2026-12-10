@@ -37,7 +37,7 @@
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EM%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261210r13" />
+  <link rel="stylesheet" href="./css/style.css?v=20261210r14" />
 </head>
 <body data-mobile-view="canvas" data-left-drawer="closed">
   <a href="#canvas-stage" class="skip-link visually-hidden" data-i18n="a11y.skipToCanvas">跳到画布工作区</a>
@@ -186,7 +186,7 @@
             </button>
             <button id="open-recorder-btn" type="button" class="btn btn-sm btn-ghost preset-btn" data-i18n="library.recorder">✍️ 录制连笔签名</button>
             <button id="open-batch-dialog-btn" type="button" class="btn btn-sm btn-ghost preset-btn" data-testid="open-batch-dialog-btn">
-              <span data-i18n="library.batch">📑 批量多页套打</span>
+              <span data-i18n="library.batch">📑 多页与批量编排</span>
               <span id="batch-count-badge" class="pill-count" data-i18n="library.batchSingle">单页</span>
             </button>
             <label class="btn btn-sm btn-ghost file-btn preset-btn">
@@ -204,6 +204,11 @@
         <div class="toolbar-group">
           <div id="page-tabs" class="page-tabs">
             <button type="button" class="page-tab active">第 1 页</button>
+          </div>
+          <div class="page-ops-group" role="group" aria-label="画布页数增删操作">
+            <button id="add-page-btn" type="button" class="btn btn-xs btn-ghost page-op-btn" data-testid="add-page-btn" data-i18n="stage.addPage" data-i18n-title="stage.addPageTitle" title="像 Word 一样直接新增一页画布">+ 新页</button>
+            <button id="dup-page-btn" type="button" class="btn btn-xs btn-ghost page-op-btn" data-testid="dup-page-btn" data-i18n="stage.dupPage" title="复制当前页内容与布局到新页">复制页</button>
+            <button id="del-page-btn" type="button" class="btn btn-xs btn-ghost page-op-btn" data-testid="del-page-btn" data-i18n="stage.delPage" title="删除当前画布页" disabled>删页</button>
           </div>
           <select id="paper-preset" class="select-xs" data-testid="paper-preset" aria-label="纸张尺寸" title="纸张尺寸">
             <option value="A4">A4 (210×297)</option>
@@ -1380,42 +1385,34 @@
     </div>
   </dialog>
 
-  <!-- 弹窗 7: 批量多页套打数据表（场景 B） -->
+  <!-- 弹窗 7: 多页画布管理 & 批量 G-code 编排（含可选 Excel/CSV 套打） -->
   <dialog id="batch-dialog" class="modal modal-wide" aria-labelledby="batch-dialog-title">
     <div class="modal-head">
-      <h2 id="batch-dialog-title">批量多页签名与套打（单模板 + 多行数据 → 第 1~N 页）</h2>
+      <h2 id="batch-dialog-title">多页画布与批量 G-code 流程编排</h2>
       <button id="batch-close-btn" type="button" class="btn btn-icon" data-i18n-aria="a11y.closeDialog" aria-label="关闭弹窗">✕</button>
     </div>
-    <div class="modal-scroll">
+    <div class="panel-tabs modal-tabs" role="tablist" aria-label="多页与批量模式切换">
+      <button id="batch-tab-pipeline" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="batch-panel-pipeline" tabindex="0" data-batch-tab="pipeline">⚙️ 多页画布 &amp; G-code 编排</button>
+      <button id="batch-tab-csv" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="batch-panel-csv" tabindex="-1" data-batch-tab="csv">📊 Excel / CSV 数据套打（可选）</button>
+    </div>
+
+    <div id="batch-panel-pipeline" class="modal-scroll" role="tabpanel" aria-labelledby="batch-tab-pipeline" data-batch-panel="pipeline">
       <div class="card" style="margin-bottom:10px">
         <div class="card-head">
-          <span class="card-title">第 1 步：粘贴 Excel 多列表格或导入 CSV（第一行为组件名称）</span>
+          <span class="card-title">画布多页管理（像 Word 一样直接增删，每页在画布独立编辑）</span>
           <div class="card-actions">
-            <button id="batch-fill-sample-btn" type="button" class="btn btn-xs btn-ghost">填入当前模板 3 份示例</button>
-            <label class="btn btn-xs btn-ghost file-btn">
-              导入 CSV
-              <input id="batch-csv-file" type="file" accept=".csv,.tsv,.txt" hidden />
-            </label>
+            <button id="batch-add-page-btn" type="button" class="btn btn-xs btn-primary">+ 新增一页</button>
+            <button id="batch-dup-page-btn" type="button" class="btn btn-xs btn-ghost">📋 复制当前页</button>
+            <button id="batch-del-page-btn" type="button" class="btn btn-xs btn-danger" disabled>🗑 删除当前页</button>
           </div>
         </div>
-        <div id="batch-fields-hint" class="resolved-pill" style="margin-bottom:6px"></div>
-        <textarea id="batch-csv-input" rows="6" class="mono" placeholder="首行写画布组件名称（如：交款单位,人民币大写,收款人签名），每行一条记录，可直接从 Excel 全选复制粘贴..."></textarea>
-        <div class="helper-text" style="margin-top:4px">若存在「人民币大写」列且填入数字（如 1280.5），将自动转换为中文大写；若存在「多签名框」列，可用逗号或顿号分隔多名签字人；每个签名均自动套用 KV 字体或已录连笔笔迹。</div>
-      </div>
-
-      <div class="card" style="margin-bottom:10px">
-        <div class="card-head">
-          <span class="card-title">第 2 步：解析预览</span>
-          <span id="batch-preview-meta" class="helper-text mono">尚未解析数据</span>
-        </div>
-        <div id="batch-preview-wrap" class="batch-preview-wrap">
-          <div class="muted-cell">在上方输入或填入示例后，此处显示匹配情况（支持自动展开第 1 页 ~ 第 N 页）</div>
-        </div>
+        <div id="batch-doc-pages-list" class="batch-doc-pages-list"></div>
+        <div class="helper-text" style="margin-top:6px">无需导入表格，直接在画布顶部或此处点「+ 新增一页」即可建立第 1、2、3… 页并各自排版书写；也可配好下方页间换纸流程后全自动连写。</div>
       </div>
 
       <div id="batch-pipeline-card" class="card">
         <div class="card-head">
-          <span class="card-title" data-i18n="batch.pipeTitle">第 3 步：批量 G-code 执行流程编排（原样发送，如 G90G0 X0Y0）</span>
+          <span class="card-title" data-i18n="batch.pipeTitle">批量 G-code 执行流程编排（原样无空格透传，如 G90G0 X0Y0）</span>
           <span id="batch-pipeline-preview" class="helper-text mono"></span>
         </div>
         <div class="inline-row wrap-row" style="margin-bottom:8px;gap:6px">
@@ -1488,13 +1485,48 @@
             <div id="pipe-stage-afterBatch" class="pipe-step-list"></div>
           </div>
         </div>
-        <div class="helper-text" style="margin-top:6px">提示：G-code 步骤支持多行，逐条原样发送到控制板并等待 <code>ok</code>；支持变量 <code>{{page}}</code>、<code>{{total}}</code> 与首行表格列名（如 <code>{{单位}}</code>）。</div>
+        <div class="helper-text" style="margin-top:6px">提示：G-code 步骤支持多行，逐条原样发送到控制板并等待 <code>ok</code>；支持变量 <code>{{page}}</code>、<code>{{total}}</code> 与表格列名（如 <code>{{单位}}</code>）。</div>
       </div>
     </div>
+
+    <div id="batch-panel-csv" class="modal-scroll hidden" role="tabpanel" aria-labelledby="batch-tab-csv" data-batch-panel="csv">
+      <div class="card" style="margin-bottom:10px">
+        <div class="card-head">
+          <span class="card-title">单模板表格套打：粘贴 Excel 多列或导入 CSV（第一行为组件名称）</span>
+          <div class="card-actions">
+            <button id="batch-fill-sample-btn" type="button" class="btn btn-xs btn-ghost">填入当前模板 3 份示例</button>
+            <label class="btn btn-xs btn-ghost file-btn">
+              导入 CSV
+              <input id="batch-csv-file" type="file" accept=".csv,.tsv,.txt" hidden />
+            </label>
+          </div>
+        </div>
+        <div id="batch-fields-hint" class="resolved-pill" style="margin-bottom:6px"></div>
+        <textarea id="batch-csv-input" rows="6" class="mono" placeholder="首行写画布组件名称（如：交款单位,人民币大写,收款人签名），每行一条记录，可直接从 Excel 全选复制粘贴..."></textarea>
+        <div class="helper-text" style="margin-top:4px">若存在「人民币大写」列且填入数字（如 1280.5），将自动转换为中文大写；若存在「多签名框」列，可用逗号或顿号分隔多名签字人；也支持下方一键「转为独立多页画布」再逐页微调。</div>
+      </div>
+
+      <div class="card" style="margin-bottom:10px">
+        <div class="card-head">
+          <span class="card-title">数据解析预览</span>
+          <span id="batch-preview-meta" class="helper-text mono">尚未解析数据</span>
+        </div>
+        <div id="batch-preview-wrap" class="batch-preview-wrap">
+          <div class="muted-cell">在上方输入或填入示例后，此处显示匹配情况（支持一键展开第 1 页 ~ 第 N 页）</div>
+        </div>
+      </div>
+
+      <div class="inline-row wrap-row" style="justify-content:flex-end;gap:8px">
+        <button id="batch-disable-btn" type="button" class="btn btn-sm btn-ghost">退出表格套打</button>
+        <button id="batch-materialize-pages-btn" type="button" class="btn btn-sm btn-ghost">📄 转为独立多页画布</button>
+        <button id="batch-apply-btn" type="button" class="btn btn-sm btn-primary">⚡ 生成套打多页预览</button>
+      </div>
+    </div>
+
     <div class="modal-foot">
-      <button id="batch-disable-btn" type="button" class="btn btn-ghost">恢复单页设计模式</button>
+      <button id="batch-done-close-btn" type="button" class="btn btn-ghost">完成设置</button>
       <div class="spacer"></div>
-      <button id="batch-apply-btn" type="button" class="btn btn-primary">⚡ 生成多页预览</button>
+      <button id="batch-run-now-btn" type="button" class="btn btn-primary" disabled>▶ 立即按此流程批量书写</button>
     </div>
   </dialog>
 
@@ -1550,33 +1582,33 @@
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261210r13",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261210r13",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261210r13",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261210r13",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261210r13",
-      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261210r13",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261210r13",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261210r13",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261210r13",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261210r13",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261210r13",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261210r13",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261210r13",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261210r13",
-      "./js/transport/bluetooth.js": "./js/transport/bluetooth.js?v=20261210r13",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261210r13",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261210r13",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261210r13",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261210r13",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261210r13",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261210r13",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261210r13",
-      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261210r13",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261210r13"
+      "./js/app.js": "./js/app.js?v=20261210r14",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261210r14",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261210r14",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261210r14",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261210r14",
+      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261210r14",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261210r14",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261210r14",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261210r14",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261210r14",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261210r14",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261210r14",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261210r14",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261210r14",
+      "./js/transport/bluetooth.js": "./js/transport/bluetooth.js?v=20261210r14",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261210r14",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261210r14",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261210r14",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261210r14",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261210r14",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261210r14",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261210r14",
+      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261210r14",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261210r14"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261210r13"></script>
+  <script type="module" src="./js/app.js?v=20261210r14"></script>
 </body>
 </html>

@@ -22,7 +22,12 @@ import {
   numberToChineseRmb,
   resolvePaperDimensions,
 } from './layout/templates.js';
-import { parseBatchTableText, resolveBoxFontBinding, typesetDocument } from './layout/typesetter.js';
+import {
+  applyBatchRowToElements,
+  parseBatchTableText,
+  resolveBoxFontBinding,
+  typesetDocument,
+} from './layout/typesetter.js';
 import { CanvasPreview } from './ui/canvas-preview.js';
 import {
   BATCH_PIPELINE_PRESETS,
@@ -34,6 +39,7 @@ import {
   applyDirectionPreset,
   clearBackgroundImage,
   createBatchPipelinePreset,
+  createDocPage,
   detectDirectionPreset,
   exportDeviceConfigJson,
   exportReceiptTemplateJson,
@@ -42,6 +48,7 @@ import {
   loadBackgroundImage,
   normalizeBatchPipeline,
   normalizeCustomErrorRule,
+  normalizeDocPages,
   parseDeviceConfigJson,
   parseReceiptTemplateJson,
   parseSignerBindingsJson,
@@ -85,6 +92,32 @@ const fontEngine = new FontEngine(fontLibrary);
 
 let pages = [];
 let activePageIndex = 0;
+let activeDocPageIndex = 0;
+if (!Array.isArray(state.docPages) || state.docPages.length === 0) {
+  state.docPages = [createDocPage(state.elements || [], 'pg_1')];
+}
+Object.defineProperty(state, 'elements', {
+  enumerable: true,
+  configurable: true,
+  get() {
+    if (!Array.isArray(state.docPages) || state.docPages.length === 0) {
+      state.docPages = [createDocPage([], 'pg_1')];
+    }
+    const idx = Math.max(0, Math.min(state.docPages.length - 1, activeDocPageIndex));
+    if (!Array.isArray(state.docPages[idx].elements)) {
+      state.docPages[idx].elements = [];
+    }
+    return state.docPages[idx].elements;
+  },
+  set(val) {
+    if (!Array.isArray(state.docPages) || state.docPages.length === 0) {
+      state.docPages = [createDocPage([], 'pg_1')];
+    }
+    const idx = Math.max(0, Math.min(state.docPages.length - 1, activeDocPageIndex));
+    state.docPages[idx].elements = Array.isArray(val) ? val : [];
+  },
+});
+
 let importedGcodePage = null;
 let penIsDownTest = false;
 let currentGcodeResult = { lines: [], text: '', stats: {} };
@@ -100,7 +133,8 @@ let batchWriteActive = false;
 // Undo history stack (stores JSON snapshots before mutations)
 const undoStack = [];
 let lastCommittedSnapshot = JSON.stringify({
-  elements: state.elements,
+  docPages: state.docPages,
+  activeDocPageIndex,
   paperPreset: state.layout.paperPreset,
   landscape: state.layout.landscape,
   pageGuideStyle: state.layout.pageGuideStyle,
@@ -142,7 +176,8 @@ function appendLog(dir, text) {
 
 function currentSnapshotStr() {
   return JSON.stringify({
-    elements: state.elements,
+    docPages: state.docPages,
+    activeDocPageIndex,
     paperPreset: state.layout.paperPreset,
     landscape: state.layout.landscape,
     pageGuideStyle: state.layout.pageGuideStyle,
@@ -164,7 +199,12 @@ function performUndo() {
   closeInlineEditor();
   const prevStr = undoStack.pop();
   const prev = JSON.parse(prevStr);
-  state.elements = prev.elements || [];
+  if (Array.isArray(prev.docPages) && prev.docPages.length > 0) {
+    state.docPages = prev.docPages;
+    activeDocPageIndex = Math.max(0, Math.min(state.docPages.length - 1, Number(prev.activeDocPageIndex || 0)));
+  } else if (prev.elements) {
+    state.elements = prev.elements;
+  }
   state.layout.paperPreset = prev.paperPreset || 'A4';
   state.layout.landscape = Boolean(prev.landscape);
   state.layout.pageGuideStyle = prev.pageGuideStyle || 'ruled';
@@ -175,7 +215,7 @@ function performUndo() {
   }
   syncControlsFromState();
   preview._needsInitialFit = true;
-  rebuildDocument({ resetPlayback: false });
+  rebuildDocument({ resetPlayback: false, focusDocPageIndex: activeDocPageIndex });
   showToast('已撤销上一步操作', 'info');
 }
 
@@ -745,6 +785,8 @@ function syncRightInspector() {
   if (!box) {
     elPanel.classList.add('hidden');
     pagePanel.classList.remove('hidden');
+    $('box-text').value = '';
+    $('box-name').value = '';
     $('custom-paper-row').classList.toggle('hidden', $('paper-preset').value !== 'CUSTOM');
     renderPageOutline();
     return;
@@ -1455,7 +1497,7 @@ function scheduleRebuild(delay = 120) {
   rebuildTimer = setTimeout(() => rebuildDocument(), delay);
 }
 
-async function rebuildDocument({ resetPlayback = false } = {}) {
+async function rebuildDocument({ resetPlayback = false, focusDocPageIndex = null } = {}) {
   const seq = ++typesetSeq;
   saveAppState(state);
 
@@ -1472,12 +1514,11 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
 
   const batchActive = Boolean(state.batchMode?.enabled && state.batchMode?.rows?.length > 0);
   const batchBadge = $('batch-count-badge');
-  if (batchBadge) {
-    batchBadge.textContent = batchActive ? `${state.batchMode.rows.length} 份` : '单页';
-  }
+  const docCount = Array.isArray(state.docPages) ? state.docPages.length : 1;
 
   const renderCurrentPages = (resetPb) => {
     pages = typesetDocument({
+      docPages: batchActive ? null : state.docPages,
       elements: state.elements,
       layoutConfig: state.layout,
       signerBindings: state.signerBindings,
@@ -1485,14 +1526,41 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
       batchRows: batchActive ? state.batchMode.rows : null,
     });
 
+    if (!batchActive && focusDocPageIndex !== null) {
+      const focusedPhys = pages.findIndex((p) => p.docPageIndex === focusDocPageIndex);
+      if (focusedPhys >= 0) activePageIndex = focusedPhys;
+    }
+
     if (activePageIndex >= pages.length) {
       activePageIndex = Math.max(0, pages.length - 1);
     }
+    const targetDocIdx = pages[activePageIndex]?.docPageIndex;
+    if (!batchActive && targetDocIdx !== undefined) {
+      activeDocPageIndex = Math.max(0, Math.min(docCount - 1, targetDocIdx));
+    }
+
+    if (batchBadge) {
+      batchBadge.textContent = batchActive
+        ? `${state.batchMode.rows.length} 份`
+        : pages.length > 1
+          ? `${pages.length} 页`
+          : t('library.batchSingle');
+    }
+
+    if ($('del-page-btn')) $('del-page-btn').disabled = batchActive || docCount <= 1;
+    if ($('add-page-btn')) $('add-page-btn').disabled = batchActive;
+    if ($('dup-page-btn')) $('dup-page-btn').disabled = batchActive;
+    if ($('batch-del-page-btn')) $('batch-del-page-btn').disabled = batchActive || docCount <= 1;
+    if ($('batch-run-now-btn')) $('batch-run-now-btn').disabled = pages.length <= 1 || controller.isJobRunning;
+
     renderPageTabs();
     showActivePage({ resetPlayback: resetPb });
     $('start-batch-write-btn').disabled = pages.length <= 1 || controller.isJobRunning;
     if (!selectedBoxId) {
       renderPageOutline();
+    }
+    if (batchDialog?.open) {
+      renderBatchDocPagesList();
     }
   };
 
@@ -1546,7 +1614,9 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
       );
     }
   } else {
-    collectElementJobs(state.elements);
+    for (const pg of state.docPages || []) {
+      collectElementJobs(pg.elements || []);
+    }
   }
 
   const statusEl = $('font-load-status');
@@ -1572,6 +1642,91 @@ async function rebuildDocument({ resetPlayback = false } = {}) {
   }
 }
 
+function selectCanvasPage(idx, { focusDoc = true } = {}) {
+  closeInlineEditor();
+  activePageIndex = Math.max(0, Math.min(pages.length - 1, idx));
+  const targetDocIdx = pages[activePageIndex]?.docPageIndex;
+  if (focusDoc && targetDocIdx !== undefined && !state.batchMode?.enabled) {
+    activeDocPageIndex = Math.max(0, Math.min((state.docPages?.length || 1) - 1, targetDocIdx));
+  }
+  const hadSelection = Boolean(selectedBoxId);
+  if (selectedBoxId && !state.elements.some((b) => b.id === selectedBoxId)) {
+    selectedBoxId = hadSelection && state.elements.length === 1 ? state.elements[0].id : null;
+  }
+  renderPageTabs();
+  showActivePage({ resetPlayback: true });
+  syncRightInspector();
+  updateFloatBarPosition();
+  if (batchDialog?.open) renderBatchDocPagesList();
+}
+
+function addNewDocPage({ copyCurrent = false, customElements = null } = {}) {
+  closeInlineEditor();
+  importedGcodePage = null;
+  if (state.batchMode?.enabled) {
+    state.batchMode.enabled = false;
+  }
+  let newEls;
+  if (Array.isArray(customElements)) {
+    newEls = customElements;
+  } else if (copyCurrent) {
+    const stamp = Date.now().toString(36).slice(-4);
+    newEls = (state.elements || []).map((el, i) => ({
+      ...structuredClone(el),
+      id: `${el.kind || 'el'}_${stamp}_${i}`,
+    }));
+  } else {
+    const box =
+      state.layout.pageGuideStyle === 'composition'
+        ? createCompositionPageBox('')
+        : createFullPageTextBox('');
+    box.id = `page_${Date.now().toString(36).slice(-4)}`;
+    newEls = [box];
+  }
+  const newPage = createDocPage(newEls);
+  const insertAt = Math.min(state.docPages.length, activeDocPageIndex + 1);
+  state.docPages.splice(insertAt, 0, newPage);
+  activeDocPageIndex = insertAt;
+  selectedBoxId = newPage.elements[0]?.id || null;
+  commitSnapshot();
+
+  const expectedPhysicalIdx = pages.filter((p) => (p.docPageIndex ?? 0) < insertAt).length;
+  activePageIndex = expectedPhysicalIdx;
+  syncRightInspector();
+  rebuildDocument({ resetPlayback: true, focusDocPageIndex: insertAt });
+  const targetPhysIdx = pages.findIndex((p) => p.docPageIndex === insertAt);
+  if (targetPhysIdx >= 0 && targetPhysIdx !== activePageIndex) {
+    activePageIndex = targetPhysIdx;
+    renderPageTabs();
+    showActivePage({ resetPlayback: true });
+  }
+  updateFloatBarPosition();
+  return newPage;
+}
+
+function deleteCurrentDocPage(docIdx = activeDocPageIndex) {
+  if (!Array.isArray(state.docPages) || state.docPages.length <= 1) {
+    showToast('至少保留 1 页画布', 'warning');
+    return false;
+  }
+  closeInlineEditor();
+  const safeIdx = Math.max(0, Math.min(state.docPages.length - 1, docIdx));
+  state.docPages.splice(safeIdx, 1);
+  activeDocPageIndex = Math.max(0, Math.min(state.docPages.length - 1, safeIdx));
+  selectedBoxId = null;
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument({ resetPlayback: true, focusDocPageIndex: activeDocPageIndex });
+  const physIdx = pages.findIndex((p) => p.docPageIndex === activeDocPageIndex);
+  if (physIdx >= 0) {
+    activePageIndex = physIdx;
+    renderPageTabs();
+    showActivePage({ resetPlayback: true });
+  }
+  updateFloatBarPosition();
+  return true;
+}
+
 function renderPageTabs() {
   const wrap = $('page-tabs');
   wrap.innerHTML = '';
@@ -1579,12 +1734,14 @@ function renderPageTabs() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `page-tab${idx === activePageIndex ? ' active' : ''}`;
-    btn.textContent = importedGcodePage ? '外部 G-code' : `第 ${idx + 1} 页`;
-    btn.addEventListener('click', () => {
-      activePageIndex = idx;
-      renderPageTabs();
-      showActivePage({ resetPlayback: true });
-    });
+    if (importedGcodePage) {
+      btn.textContent = '外部 G-code';
+    } else if (p.docPageIndex !== undefined && (p.docPageSubIndex || 0) > 0) {
+      btn.textContent = `第 ${p.docPageIndex + 1}-${p.docPageSubIndex + 1} 页`;
+    } else {
+      btn.textContent = `第 ${idx + 1} 页`;
+    }
+    btn.addEventListener('click', () => selectCanvasPage(idx));
     wrap.appendChild(btn);
   });
 }
@@ -1712,7 +1869,7 @@ $('preset-clear-btn').addEventListener('click', () => {
   selectedBoxId = null;
   commitSnapshot();
   syncRightInspector();
-  rebuildDocument({ resetPlayback: true });
+  rebuildDocument({ resetPlayback: true, focusDocPageIndex: activeDocPageIndex });
   updateFloatBarPosition();
   showToast('已清空当前画布组件，可从左侧拖入组件', 'info');
 });
@@ -1766,7 +1923,21 @@ $('prop-back-page-btn').addEventListener('click', () => {
   updateFloatBarPosition();
 });
 
-// ---- 画布工具栏与页面级控件绑定 ----
+$('add-page-btn')?.addEventListener('click', () => {
+  addNewDocPage({ copyCurrent: false });
+  showToast(`已新增第 ${activeDocPageIndex + 1} 页画布（共 ${state.docPages.length} 页）`, 'success');
+});
+
+$('dup-page-btn')?.addEventListener('click', () => {
+  addNewDocPage({ copyCurrent: true });
+  showToast(`已复制当前页为第 ${activeDocPageIndex + 1} 页`, 'success');
+});
+
+$('del-page-btn')?.addEventListener('click', () => {
+  if (deleteCurrentDocPage(activeDocPageIndex)) {
+    showToast(`已删除画布页，当前共 ${state.docPages.length} 页`, 'info');
+  }
+});
 const bindLayoutInput = (id, key, parser = (v) => v, onAfter) => {
   const el = $(id);
   const evt = el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input';
@@ -2183,7 +2354,9 @@ $('import-tpl-input').addEventListener('change', async (e) => {
   try {
     const txt = await file.text();
     const data = parseReceiptTemplateJson(txt);
-    state.elements = data.elements;
+    state.docPages = normalizeDocPages(data.docPages, data.elements);
+    activeDocPageIndex = 0;
+    activePageIndex = 0;
     if (data.paperPreset) state.layout.paperPreset = data.paperPreset;
     if (data.customWidthMm) state.layout.customWidthMm = data.customWidthMm;
     if (data.customHeightMm) state.layout.customHeightMm = data.customHeightMm;
@@ -3040,20 +3213,119 @@ function renderBatchPipelineEditor() {
   updateBatchPipelineSummaryUi();
 }
 
-const openBatchDialog = (scrollToPipeline = false) => {
+function switchBatchTab(tabName) {
+  const safe = tabName === 'csv' ? 'csv' : 'pipeline';
+  batchDialog.querySelectorAll('[data-batch-tab]').forEach((btn) => {
+    const active = btn.dataset.batchTab === safe;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    btn.tabIndex = active ? 0 : -1;
+  });
+  batchDialog.querySelectorAll('[data-batch-panel]').forEach((p) => {
+    p.classList.toggle('hidden', p.dataset.batchPanel !== safe);
+  });
+}
+
+function renderBatchDocPagesList() {
+  const wrap = $('batch-doc-pages-list');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  if (state.batchMode?.enabled && state.batchMode?.rows?.length > 0) {
+    const pill = document.createElement('span');
+    pill.className = 'resolved-pill';
+    pill.textContent = `当前处于 Excel/CSV 动态套打预览（共 ${pages.length} 页）；如需改为独立多页画布，请在右上「Excel/CSV」标签点「转为独立多页画布」。`;
+    wrap.appendChild(pill);
+    return;
+  }
+  const list = state.docPages || [];
+  list.forEach((pg, dIdx) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `batch-page-chip${dIdx === activeDocPageIndex ? ' active' : ''}`;
+    const boxCount = (pg.elements || []).length;
+    chip.textContent = `第 ${dIdx + 1} 页 (${boxCount} 框)`;
+    chip.addEventListener('click', () => {
+      const targetPhys = pages.findIndex((p) => p.docPageIndex === dIdx);
+      if (targetPhys >= 0) selectCanvasPage(targetPhys);
+      else {
+        activeDocPageIndex = dIdx;
+        renderBatchDocPagesList();
+      }
+    });
+    wrap.appendChild(chip);
+  });
+}
+
+const openBatchDialog = (initialTab = 'pipeline') => {
   if (state.batchMode?.rawText) {
     $('batch-csv-input').value = state.batchMode.rawText;
   }
   renderBatchFieldsHintAndPreview();
+  renderBatchDocPagesList();
   renderBatchPipelineEditor();
-  batchDialog.showModal();
-  if (scrollToPipeline) {
-    requestAnimationFrame(() => $('batch-pipeline-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  switchBatchTab(initialTab);
+  if ($('batch-run-now-btn')) {
+    $('batch-run-now-btn').disabled = pages.length <= 1 || controller.isJobRunning;
   }
+  batchDialog.showModal();
 };
 
-$('open-batch-dialog-btn').addEventListener('click', () => openBatchDialog(false));
-$('open-batch-pipeline-btn')?.addEventListener('click', () => openBatchDialog(true));
+batchDialog.querySelectorAll('[data-batch-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => switchBatchTab(btn.dataset.batchTab));
+});
+
+$('open-batch-dialog-btn').addEventListener('click', () => openBatchDialog('pipeline'));
+$('open-batch-pipeline-btn')?.addEventListener('click', () => openBatchDialog('pipeline'));
+$('batch-done-close-btn')?.addEventListener('click', () => batchDialog.close());
+$('batch-run-now-btn')?.addEventListener('click', () => {
+  batchDialog.close();
+  $('start-batch-write-btn')?.click();
+});
+$('batch-add-page-btn')?.addEventListener('click', () => {
+  addNewDocPage({ copyCurrent: false });
+  renderBatchDocPagesList();
+});
+$('batch-dup-page-btn')?.addEventListener('click', () => {
+  addNewDocPage({ copyCurrent: true });
+  renderBatchDocPagesList();
+});
+$('batch-del-page-btn')?.addEventListener('click', () => {
+  deleteCurrentDocPage(activeDocPageIndex);
+  renderBatchDocPagesList();
+});
+
+$('batch-materialize-pages-btn')?.addEventListener('click', () => {
+  const rawText = $('batch-csv-input').value;
+  const parsed = parseBatchTableText(rawText);
+  if (parsed.rows.length === 0) {
+    return showToast('请先输入或填入表格数据行', 'warning');
+  }
+  const baseTemplate = structuredClone(state.elements || []);
+  const stamp = Date.now().toString(36).slice(-4);
+  state.docPages = parsed.rows.map((row, rIdx) => {
+    const filled = applyBatchRowToElements(baseTemplate, row).map((el, eIdx) => ({
+      ...el,
+      id: `${el.kind || 'el'}_${stamp}_${rIdx}_${eIdx}`,
+    }));
+    return createDocPage(filled, `pg_${stamp}_${rIdx}`);
+  });
+  state.batchMode = {
+    enabled: false,
+    rawText,
+    columns: parsed.columns,
+    rows: parsed.rows,
+    pipeline: getBatchPipeline(),
+  };
+  activeDocPageIndex = 0;
+  activePageIndex = 0;
+  selectedBoxId = state.docPages[0]?.elements?.[0]?.id || null;
+  commitSnapshot();
+  syncRightInspector();
+  rebuildDocument({ resetPlayback: true, focusDocPageIndex: 0 });
+  renderBatchDocPagesList();
+  switchBatchTab('pipeline');
+  showToast(`已将 ${state.docPages.length} 行数据展开为独立可编辑的多页画布`, 'success');
+});
 
 $('batch-pipeline-apply-preset-btn')?.addEventListener('click', () => {
   const key = $('batch-pipeline-preset')?.value || 'manual';
@@ -3812,7 +4084,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && /^https?
 
 // ---- 面向 AI Agent 与自动化测试的结构化 API (window.MakeDieWrite & WebMCP) ----
 const MakeDieWriteApi = {
-  version: '20261210r13',
+  version: '20261210r14',
 
   getState() {
     const page = pages[activePageIndex];
@@ -4101,11 +4373,46 @@ const MakeDieWriteApi = {
     return JSON.parse(exportReceiptTemplateJson(state));
   },
 
+  listPages() {
+    return (state.docPages || []).map((pg, idx) => ({
+      docPageIndex: idx,
+      id: pg.id,
+      boxCount: (pg.elements || []).length,
+      active: idx === activeDocPageIndex,
+    }));
+  },
+
+  addPage(opts = {}) {
+    const pg = addNewDocPage(opts);
+    return {
+      docPageIndex: activeDocPageIndex,
+      pageCount: state.docPages.length,
+      physicalPageCount: pages.length,
+      id: pg.id,
+    };
+  },
+
+  duplicatePage() {
+    return this.addPage({ copyCurrent: true });
+  },
+
+  deletePage(docIdx = activeDocPageIndex) {
+    const ok = deleteCurrentDocPage(docIdx);
+    return { deleted: ok, pageCount: state.docPages.length, activeDocPageIndex };
+  },
+
+  selectPage(idx = 0) {
+    selectCanvasPage(Number(idx || 0));
+    return { activePageIndex, activeDocPageIndex, pageCount: pages.length };
+  },
+
   async importTemplate(tplObjOrJson) {
     const jsonStr = typeof tplObjOrJson === 'string' ? tplObjOrJson : JSON.stringify(tplObjOrJson);
     const parsed = parseReceiptTemplateJson(jsonStr);
     if (parsed.layout) Object.assign(state.layout, parsed.layout);
-    if (Array.isArray(parsed.elements)) state.elements = parsed.elements;
+    state.docPages = normalizeDocPages(parsed.docPages, parsed.elements);
+    activeDocPageIndex = 0;
+    activePageIndex = 0;
     selectedBoxId = state.elements[0]?.id || null;
     syncControlsFromState();
     await rebuildDocument({ resetPlayback: true });
@@ -4115,6 +4422,11 @@ const MakeDieWriteApi = {
   describeTools() {
     return [
       { name: 'getState', description: 'Get MakeDie Write UI, device connection, and canvas summary state' },
+      { name: 'listPages', description: 'List all Word-style canvas pages in the document' },
+      { name: 'addPage', description: 'Add a new editable canvas page (or duplicate current page)' },
+      { name: 'duplicatePage', description: 'Duplicate the active canvas page into a new page' },
+      { name: 'deletePage', description: 'Delete a canvas page by index' },
+      { name: 'selectPage', description: 'Switch active canvas page by index' },
       { name: 'setLocale', description: 'Switch interface language (zh-CN | en | ja)' },
       { name: 'setTheme', description: 'Set theme mode (auto | light | dark)' },
       { name: 'listBoxes', description: 'List all layout elements on the sheet with geometry and text' },
