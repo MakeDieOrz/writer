@@ -37,7 +37,7 @@
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EM%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261210r14" />
+  <link rel="stylesheet" href="./css/style.css?v=20261214r15" />
 </head>
 <body data-mobile-view="canvas" data-left-drawer="closed">
   <a href="#canvas-stage" class="skip-link visually-hidden" data-i18n="a11y.skipToCanvas">跳到画布工作区</a>
@@ -189,6 +189,10 @@
               <span data-i18n="library.batch">📑 多页与批量编排</span>
               <span id="batch-count-badge" class="pill-count" data-i18n="library.batchSingle">单页</span>
             </button>
+            <label class="btn btn-sm btn-ghost file-btn preset-btn" data-testid="import-pdf-form-btn" title="导入 Word 导出的 PDF，自动提取红字为手写框并生成每页独立底图">
+              <span data-i18n="library.importPdfForm">📄 导入 PDF 填表（红字手写）</span>
+              <input id="import-pdf-form-input" type="file" accept=".pdf,application/pdf" hidden />
+            </label>
             <label class="btn btn-sm btn-ghost file-btn preset-btn">
               <span data-i18n="library.importGcode">📥 导入外部 G-code</span>
               <input id="import-gcode-input" type="file" accept=".gcode,.gco,.g,.nc,.ngc,.tap,.txt" hidden />
@@ -643,6 +647,11 @@
           <section class="card" style="margin-top:8px">
             <div class="card-head">
               <span class="card-title" data-i18n="outline.title">画布组件大纲（点击选中）</span>
+            </div>
+            <div class="outline-kv-toolbar">
+              <select id="outline-batch-kv-select" class="select-xs" data-testid="outline-batch-kv-select" aria-label="批量选择 KV 字体"></select>
+              <button id="outline-apply-page-kv-btn" type="button" class="btn btn-xs btn-primary" data-testid="outline-apply-page-kv-btn" data-i18n="outline.applyPageKv">套用本页</button>
+              <button id="outline-apply-all-kv-btn" type="button" class="btn btn-xs btn-ghost" data-testid="outline-apply-all-kv-btn" data-i18n="outline.applyAllKv">套用全部页</button>
             </div>
             <div id="prop-outline-list" class="outline-list" data-testid="box-list"></div>
           </section>
@@ -1557,6 +1566,53 @@
     </div>
   </dialog>
 
+  <!-- PDF 填表多页导入确认弹窗 -->
+  <dialog id="pdf-import-dialog" class="modal modal-wide" aria-labelledby="pdf-import-dialog-title">
+    <div class="modal-head">
+      <h2 id="pdf-import-dialog-title">PDF 填表导入（约定红字为手写内容）</h2>
+      <button id="pdf-import-close-btn" type="button" class="btn btn-icon" data-i18n-aria="a11y.closeDialog" aria-label="关闭弹窗">✕</button>
+    </div>
+    <div class="modal-scroll">
+      <div class="pdf-import-options card">
+        <div class="form-grid three-col">
+          <label class="field">
+            <span>红色识别灵敏度</span>
+            <select id="pdf-red-sensitivity" class="select-sm">
+              <option value="normal" selected>标准（标准红 / Word 深红，推荐）</option>
+              <option value="strict">严格（仅纯鲜红文字）</option>
+              <option value="loose">宽松（浅红 / 暗红都纳入）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>非匹配红字默认字体 / KV</span>
+            <select id="pdf-default-kv-select" class="select-sm" data-testid="pdf-default-kv-select"></select>
+          </label>
+          <div class="field" style="justify-content:flex-end">
+            <button id="pdf-reparse-btn" type="button" class="btn btn-sm btn-ghost">🔄 按以上条件重新识别</button>
+          </div>
+        </div>
+        <div class="form-row-checks" style="margin-top:8px">
+          <label class="checkbox-inline">
+            <input id="pdf-erase-red-bg" type="checkbox" checked />
+            <span>底图自动抹除原红字（防止预览重影，底图永不生成 G-code）</span>
+          </label>
+          <label class="checkbox-inline">
+            <input id="pdf-skip-empty-pages" type="checkbox" />
+            <span>跳过未检测到红字的页面</span>
+          </label>
+        </div>
+        <div id="pdf-import-summary" class="resolved-pill" style="margin-top:8px">正在解析 PDF...</div>
+      </div>
+
+      <div id="pdf-import-pages-list" class="pdf-import-pages-grid" data-testid="pdf-import-pages-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="pdf-import-cancel-btn" type="button" class="btn btn-ghost">取消</button>
+      <div class="spacer"></div>
+      <button id="pdf-import-confirm-btn" type="button" class="btn btn-primary" data-testid="pdf-import-confirm-btn" disabled>✅ 导入为多页填表画布</button>
+    </div>
+  </dialog>
+
   <div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop hidden" aria-hidden="true"></div>
 
   <!-- 手机端底部导航栏（大屏/平板自动隐藏） -->
@@ -1582,33 +1638,34 @@
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261210r14",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261210r14",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261210r14",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261210r14",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261210r14",
-      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261210r14",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261210r14",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261210r14",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261210r14",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261210r14",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261210r14",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261210r14",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261210r14",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261210r14",
-      "./js/transport/bluetooth.js": "./js/transport/bluetooth.js?v=20261210r14",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261210r14",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261210r14",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261210r14",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261210r14",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261210r14",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261210r14",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261210r14",
-      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261210r14",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261210r14"
+      "./js/app.js": "./js/app.js?v=20261214r15",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261214r15",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261214r15",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261214r15",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261214r15",
+      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261214r15",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261214r15",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261214r15",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261214r15",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261214r15",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261214r15",
+      "./js/layout/pdf-form-import.js": "./js/layout/pdf-form-import.js?v=20261214r15",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261214r15",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261214r15",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261214r15",
+      "./js/transport/bluetooth.js": "./js/transport/bluetooth.js?v=20261214r15",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261214r15",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261214r15",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261214r15",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261214r15",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261214r15",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261214r15",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261214r15",
+      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261214r15",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261214r15"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261210r14"></script>
+  <script type="module" src="./js/app.js?v=20261214r15"></script>
 </body>
 </html>

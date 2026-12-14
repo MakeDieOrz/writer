@@ -228,6 +228,7 @@ const DICTS = {
     'library.recorder': '✍️ 录制连笔签名',
     'library.batch': '📑 多页与批量编排',
     'library.batchSingle': '单页',
+    'library.importPdfForm': '📄 导入 PDF 填表（红字手写）',
     'library.importGcode': '📥 导入外部 G-code',
 
     'stage.addPage': '+ 新页',
@@ -354,6 +355,8 @@ const DICTS = {
     'tps.baselineJitter': '基线起伏',
     'tps.strokeNoise': '弧度漂移',
     'outline.title': '画布组件大纲（点击选中）',
+    'outline.applyPageKv': '套用本页',
+    'outline.applyAllKv': '套用全部页',
 
     'exec.title': '书写执行',
     'exec.start': '▶ 开始书写当前页',
@@ -503,6 +506,7 @@ const DICTS = {
     'library.recorder': '✍️ Record Signature',
     'library.batch': '📑 Multi-Page & Pipeline',
     'library.batchSingle': '1 Page',
+    'library.importPdfForm': '📄 Import PDF Form (Red Text)',
     'library.importGcode': '📥 Import G-code',
 
     'stage.addPage': '+ Page',
@@ -629,6 +633,8 @@ const DICTS = {
     'tps.baselineJitter': 'Baseline Drift',
     'tps.strokeNoise': 'Stroke Bow',
     'outline.title': 'Sheet Blocks Outline (Tap to Select)',
+    'outline.applyPageKv': 'Apply Page',
+    'outline.applyAllKv': 'Apply All Pages',
 
     'exec.title': 'Plotting Execution',
     'exec.start': '▶ Start Writing Page',
@@ -778,6 +784,7 @@ const DICTS = {
     'library.recorder': '✍️ 連続署名を録音',
     'library.batch': '📑 複数ページ・フロー編成',
     'library.batchSingle': '1ページ',
+    'library.importPdfForm': '📄 PDFフォーム取込（赤字手書き）',
     'library.importGcode': '📥 外部 G-code 読込',
 
     'stage.addPage': '+ ページ',
@@ -904,6 +911,8 @@ const DICTS = {
     'tps.baselineJitter': 'ベースライン揺らぎ',
     'tps.strokeNoise': '線のしなり',
     'outline.title': '用紙ブロック一覧（タップで選択）',
+    'outline.applyPageKv': '現ページ適用',
+    'outline.applyAllKv': '全ページ適用',
 
     'exec.title': '筆記実行',
     'exec.start': '▶ 現在ページを筆記開始',

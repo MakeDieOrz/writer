@@ -449,20 +449,25 @@ function normalizeElement(el) {
   };
 }
 
-export function createDocPage(elements = [], id = null) {
+export function createDocPage(elements = [], id = null, bgAssetKey = null) {
   return {
     id: String(id || `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
     elements: Array.isArray(elements) ? elements.map(normalizeElement) : [],
+    bgAssetKey: bgAssetKey ? String(bgAssetKey) : null,
   };
 }
 
 export function normalizeDocPages(rawPages, fallbackElements = []) {
   if (Array.isArray(rawPages) && rawPages.length > 0) {
     return rawPages.map((pg, idx) =>
-      createDocPage(Array.isArray(pg?.elements) ? pg.elements : [], pg?.id || `pg_${idx + 1}`)
+      createDocPage(
+        Array.isArray(pg?.elements) ? pg.elements : [],
+        pg?.id || `pg_${idx + 1}`,
+        pg?.bgAssetKey || null
+      )
     );
   }
-  return [createDocPage(fallbackElements && fallbackElements.length > 0 ? fallbackElements : [createFullPageTextBox('')], 'pg_1')];
+  return [createDocPage(fallbackElements && fallbackElements.length > 0 ? fallbackElements : [createFullPageTextBox('')], 'pg_1', null)];
 }
 
 export function loadAppState() {
@@ -722,13 +727,14 @@ export function openAssetDb() {
   return assetDbPromise;
 }
 
-export async function saveBackgroundImage(dataUrl) {
+export async function saveBackgroundImage(dataUrl, assetKey = BG_ASSET_KEY) {
   const db = await openAssetDb();
   if (!db) return;
+  const key = String(assetKey || BG_ASSET_KEY);
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(ASSET_STORE_NAME, 'readwrite');
-      tx.objectStore(ASSET_STORE_NAME).put(dataUrl, BG_ASSET_KEY);
+      tx.objectStore(ASSET_STORE_NAME).put(dataUrl, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -737,13 +743,14 @@ export async function saveBackgroundImage(dataUrl) {
   });
 }
 
-export async function loadBackgroundImage() {
+export async function loadBackgroundImage(assetKey = BG_ASSET_KEY) {
   const db = await openAssetDb();
   if (!db) return null;
+  const key = String(assetKey || BG_ASSET_KEY);
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(ASSET_STORE_NAME, 'readonly');
-      const req = tx.objectStore(ASSET_STORE_NAME).get(BG_ASSET_KEY);
+      const req = tx.objectStore(ASSET_STORE_NAME).get(key);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => resolve(null);
     } catch {
@@ -752,13 +759,14 @@ export async function loadBackgroundImage() {
   });
 }
 
-export async function clearBackgroundImage() {
+export async function clearBackgroundImage(assetKey = BG_ASSET_KEY) {
   const db = await openAssetDb();
   if (!db) return;
+  const key = String(assetKey || BG_ASSET_KEY);
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(ASSET_STORE_NAME, 'readwrite');
-      tx.objectStore(ASSET_STORE_NAME).delete(BG_ASSET_KEY);
+      tx.objectStore(ASSET_STORE_NAME).delete(key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -769,7 +777,7 @@ export async function clearBackgroundImage() {
 
 // ---- 模板 / 页面 JSON 导出 / 导入 ----
 
-export function exportReceiptTemplateJson(state, bgDataUrl) {
+export function exportReceiptTemplateJson(state, bgDataUrl, pageBgMap = null) {
   const docPages = Array.isArray(state.docPages) && state.docPages.length > 0
     ? state.docPages
     : normalizeDocPages(null, state.elements || []);
@@ -782,6 +790,7 @@ export function exportReceiptTemplateJson(state, bgDataUrl) {
     pageGuideStyle: state.layout.pageGuideStyle,
     background: state.background,
     backgroundImageDataUrl: bgDataUrl || null,
+    pageBackgroundDataUrls: pageBgMap || null,
     docPages,
     elements: docPages[0]?.elements || state.elements || [],
     signerBindings: state.signerBindings || [],

@@ -28,6 +28,7 @@ import {
   resolveBoxFontBinding,
   typesetDocument,
 } from './layout/typesetter.js';
+import { parsePdfFormDocument } from './layout/pdf-form-import.js';
 import { CanvasPreview } from './ui/canvas-preview.js';
 import {
   BATCH_PIPELINE_PRESETS,
@@ -127,6 +128,8 @@ let inlineEditingBoxId = null;
 let pendingSvgDropCoords = null;
 let bgDataUrl = null;
 let bgImageEl = null;
+const pageBgImageCache = new Map();
+let bgSyncSeq = 0;
 let msSearchFilter = '';
 let batchWriteActive = false;
 
@@ -323,6 +326,9 @@ const preview = new CanvasPreview($('preview-canvas'), {
   onDropGfontFiles: async (files) => {
     await importAndActivateGfontFiles(files);
   },
+  onDropPdfFile: async (file) => {
+    await openPdfImportFlow(file);
+  },
   onDropImage: (file) => {
     loadBackgroundFile(file);
   },
@@ -420,7 +426,10 @@ enableLightDismiss(kvStudioDialog);
 $('kv-close-btn').addEventListener('click', () => kvStudioDialog.close());
 
 // ---- 字库下拉与 KV 渲染 ----
-function populateFontSelectElement(sel, { includeAuto = false, includeSignatures = false } = {}) {
+function populateFontSelectElement(
+  sel,
+  { includeAuto = false, includeKv = false, includeSignatures = false } = {}
+) {
   if (!sel) return;
   const prev = sel.value;
   sel.innerHTML = '';
@@ -428,8 +437,29 @@ function populateFontSelectElement(sel, { includeAuto = false, includeSignatures
   if (includeAuto) {
     const opt = document.createElement('option');
     opt.value = 'auto';
-    opt.textContent = '自动（KV 签名映射 / 全局默认）';
+    opt.textContent = sel.id === 'pdf-default-kv-select'
+      ? '跟随全局默认字体（导入后在页面再选）'
+      : '自动（KV 签名映射 / 全局默认）';
     sel.appendChild(opt);
+  }
+
+  const kvRules = includeKv ? state.signerBindings || [] : [];
+  if (kvRules.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = '👤 签字人 KV 字体规则（笔迹/倾角/自然度）';
+    for (const rule of kvRules) {
+      const k = String(rule?.key || '').trim();
+      if (!k) continue;
+      const fName =
+        rule.useSignature && fontEngine.hasSignature(k)
+          ? '✍️连笔签名+字体'
+          : fontLibrary.getFontById(rule.fontId || state.layout.defaultFontId)?.name || '默认字体';
+      const opt = document.createElement('option');
+      opt.value = `kv:${k}`;
+      opt.textContent = `👤 KV: ${k}（${fName}）`;
+      grp.appendChild(opt);
+    }
+    if (grp.children.length > 0) sel.appendChild(grp);
   }
 
   const sigNames = includeSignatures ? fontEngine.listSignatures() : [];
@@ -472,19 +502,22 @@ function populateFontSelectElement(sel, { includeAuto = false, includeSignatures
   }
 }
 
-function refreshAllFontSelects() {
+function refreshAllFontSelects({ skipKvList = false } = {}) {
   populateFontSelectElement($('global-font-select'), { includeAuto: false, includeSignatures: false });
   $('global-font-select').value = state.layout.defaultFontId || 'medians:hanzi';
 
   populateFontSelectElement($('kv-add-font'), { includeAuto: false, includeSignatures: true });
-  populateFontSelectElement($('box-font-id'), { includeAuto: true, includeSignatures: true });
-  populateFontSelectElement($('float-font-select'), { includeAuto: true, includeSignatures: true });
+  populateFontSelectElement($('box-font-id'), { includeAuto: true, includeKv: true, includeSignatures: true });
+  populateFontSelectElement($('float-font-select'), { includeAuto: true, includeKv: true, includeSignatures: true });
+  populateFontSelectElement($('outline-batch-kv-select'), { includeAuto: true, includeKv: true, includeSignatures: false });
+  populateFontSelectElement($('pdf-default-kv-select'), { includeAuto: true, includeKv: true, includeSignatures: false });
 
   const st = fontLibrary.getStats();
   $('font-count-badge').textContent = String(st.total);
   $('kv-count-badge').textContent = String((state.signerBindings || []).length);
 
-  renderSignerKvList();
+  if (!skipKvList) renderSignerKvList();
+  if (!selectedBoxId) renderPageOutline();
 }
 
 function renderSignerKvList() {
@@ -513,6 +546,7 @@ function renderSignerKvList() {
     keyInput.placeholder = '姓名';
     keyInput.addEventListener('input', () => {
       rule.key = keyInput.value.trim();
+      refreshAllFontSelects({ skipKvList: true });
       syncRightInspector();
       scheduleRebuild(120);
     });
@@ -535,6 +569,7 @@ function renderSignerKvList() {
         rule.useSignature = false;
         rule.fontId = val;
       }
+      refreshAllFontSelects({ skipKvList: true });
       syncRightInspector();
       rebuildDocument();
     });
@@ -546,7 +581,7 @@ function renderSignerKvList() {
     delBtn.title = '删除绑定';
     delBtn.addEventListener('click', () => {
       state.signerBindings = state.signerBindings.filter((b) => b.id !== rule.id);
-      renderSignerKvList();
+      refreshAllFontSelects();
       syncRightInspector();
       rebuildDocument();
     });
@@ -1011,7 +1046,7 @@ function renderPageOutline() {
   listEl.innerHTML = '';
   const els = state.elements || [];
   if (els.length === 0) {
-    listEl.innerHTML = '<div class="muted-cell">画布暂无组件，可从左侧拖入文本框或签名</div>';
+    listEl.innerHTML = '<div class="muted-cell">画布暂无组件，可从左侧拖入文本框、签名或导入 PDF 填表</div>';
     return;
   }
   for (const el of els) {
@@ -1037,7 +1072,7 @@ function renderPageOutline() {
     const resolved = resolveBoxFontBinding(el, state.layout, state.signerBindings, fontEngine);
     const meta = document.createElement('span');
     meta.className = 'outline-meta';
-    meta.textContent = resolved.label;
+    meta.textContent = el.pdfAutoMatchedKv ? `自动:${el.pdfAutoMatchedKv}` : resolved.label;
 
     const del = document.createElement('button');
     del.type = 'button';
@@ -1055,9 +1090,69 @@ function renderPageOutline() {
       updateFloatBarPosition();
     });
 
-    row.append(ico, title, meta, del);
+    if (el.kind === 'text' || el.kind === 'signature') {
+      const sel = document.createElement('select');
+      sel.className = 'select-xs outline-kv-select';
+      sel.setAttribute('aria-label', `${el.name || '字段'} 字体/KV`);
+      populateFontSelectElement(sel, {
+        includeAuto: true,
+        includeKv: true,
+        includeSignatures: el.kind === 'signature',
+      });
+      const curVal = el.fontId || 'auto';
+      sel.value = Array.from(sel.options).some((o) => o.value === curVal) ? curVal : 'auto';
+      sel.addEventListener('click', (e) => e.stopPropagation());
+      sel.addEventListener('mousedown', (e) => e.stopPropagation());
+      sel.addEventListener('change', async (e) => {
+        e.stopPropagation();
+        el.fontId = sel.value;
+        commitSnapshot();
+        await rebuildDocument();
+        syncRightInspector();
+      });
+      if (el.pdfAutoMatchedKv && (el.fontId || 'auto') === 'auto') {
+        row.append(ico, title, meta, sel, del);
+      } else {
+        row.append(ico, title, sel, del);
+      }
+    } else {
+      row.append(ico, title, meta, del);
+    }
     listEl.appendChild(row);
   }
+}
+
+async function applyKvFontToPages(fontId, { allPages = false } = {}) {
+  const cleanId = fontId || 'auto';
+  const targetKvKey = cleanId.startsWith('kv:') ? cleanId.slice(3).trim() : null;
+  const targetPages = allPages
+    ? state.docPages || []
+    : [state.docPages?.[activeDocPageIndex]].filter(Boolean);
+  let updatedCount = 0;
+
+  for (const pg of targetPages) {
+    for (const el of pg.elements || []) {
+      if (!el || (el.kind !== 'text' && el.kind !== 'signature')) continue;
+      // 如果批量套用某个 KV 字体且该框是已自动命中另一个 KV 人名的签名栏，则保留原签字人匹配
+      if (
+        targetKvKey &&
+        el.kind === 'signature' &&
+        el.pdfAutoMatchedKv &&
+        el.pdfAutoMatchedKv !== targetKvKey &&
+        (el.fontId || 'auto') === 'auto'
+      ) {
+        continue;
+      }
+      el.fontId = cleanId;
+      updatedCount++;
+    }
+  }
+
+  commitSnapshot();
+  if (!selectedBoxId) renderPageOutline();
+  else syncRightInspector();
+  await rebuildDocument();
+  return updatedCount;
 }
 
 function syncThemeButton() {
@@ -1458,18 +1553,59 @@ function updateJitterLabels() {
   $('val-stroke-noise').textContent = `${state.layout.strokeNoiseMm}mm`;
 }
 
-// ---- 背景底图加载 ----
+// ---- 背景底图加载（支持每页独立底图 + 全局兼容底图） ----
+function loadImageFromDataUrl(dataUrl) {
+  return new Promise((resolve) => {
+    if (!dataUrl) {
+      resolve(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+async function syncActivePageBackground() {
+  const seq = ++bgSyncSeq;
+  const page = pages[activePageIndex];
+  const dIdx = page?.docPageIndex !== undefined ? page.docPageIndex : activeDocPageIndex;
+  const docPage = state.docPages?.[dIdx];
+  const assetKey = docPage?.bgAssetKey || null;
+
+  if (!assetKey) {
+    preview.setBackgroundImage(bgImageEl, state.background);
+    return;
+  }
+
+  let cached = pageBgImageCache.get(assetKey);
+  if (!cached) {
+    const dataUrl = await loadBackgroundImage(assetKey);
+    if (seq !== bgSyncSeq) return;
+    if (dataUrl) {
+      const img = await loadImageFromDataUrl(dataUrl);
+      if (seq !== bgSyncSeq) return;
+      if (img) {
+        cached = { dataUrl, img };
+        pageBgImageCache.set(assetKey, cached);
+      }
+    }
+  }
+  preview.setBackgroundImage(cached?.img || null, state.background);
+}
+
 function applyBgDataUrl(dataUrl) {
   bgDataUrl = dataUrl;
   if (!dataUrl) {
     bgImageEl = null;
-    preview.setBackgroundImage(null, state.background);
+    syncActivePageBackground();
     return;
   }
   const img = new Image();
   img.onload = () => {
     bgImageEl = img;
-    preview.setBackgroundImage(img, state.background);
+    syncActivePageBackground();
   };
   img.src = dataUrl;
 }
@@ -1480,10 +1616,20 @@ function loadBackgroundFile(file) {
     const dataUrl = String(reader.result || '');
     state.background.visible = true;
     $('bg-visible').checked = true;
-    applyBgDataUrl(dataUrl);
-    await saveBackgroundImage(dataUrl);
+    const curDocPage = state.docPages?.[activeDocPageIndex];
+    if (curDocPage && (curDocPage.bgAssetKey || state.docPages.length > 1)) {
+      const key = curDocPage.bgAssetKey || `page_bg_${Date.now().toString(36)}_${activeDocPageIndex}`;
+      const img = await loadImageFromDataUrl(dataUrl);
+      if (img) pageBgImageCache.set(key, { dataUrl, img });
+      curDocPage.bgAssetKey = key;
+      await saveBackgroundImage(dataUrl, key);
+      syncActivePageBackground();
+    } else {
+      applyBgDataUrl(dataUrl);
+      await saveBackgroundImage(dataUrl);
+    }
     saveAppState(state);
-    showToast('已加载背景底图并写入本地缓存', 'success');
+    showToast('已加载本页背景底图并写入本地缓存', 'success');
   };
   reader.readAsDataURL(file);
 }
@@ -1683,7 +1829,8 @@ function addNewDocPage({ copyCurrent = false, customElements = null } = {}) {
     box.id = `page_${Date.now().toString(36).slice(-4)}`;
     newEls = [box];
   }
-  const newPage = createDocPage(newEls);
+  const copiedBgKey = copyCurrent ? state.docPages?.[activeDocPageIndex]?.bgAssetKey || null : null;
+  const newPage = createDocPage(newEls, null, copiedBgKey);
   const insertAt = Math.min(state.docPages.length, activeDocPageIndex + 1);
   state.docPages.splice(insertAt, 0, newPage);
   activeDocPageIndex = insertAt;
@@ -1751,6 +1898,7 @@ function showActivePage({ resetPlayback = false } = {}) {
   if (!page) return;
   preview.selectedBoxId = selectedBoxId;
   preview.setPage(page, state.device, { resetPlayback });
+  syncActivePageBackground();
 
   if (importedGcodePage?.importedLines) {
     currentGcodeResult = {
@@ -1808,6 +1956,7 @@ $('preset-fullpage-btn').addEventListener('click', () => {
   state.layout.paperPreset = 'A4';
   state.layout.landscape = false;
   state.layout.pageGuideStyle = 'ruled';
+  if (state.docPages?.[activeDocPageIndex]) state.docPages[activeDocPageIndex].bgAssetKey = null;
   state.elements = [createFullPageTextBox(SAMPLE_TEXT)];
   selectedBoxId = state.elements[0].id;
   commitSnapshot();
@@ -1823,6 +1972,7 @@ $('quick-receipt-btn').addEventListener('click', () => {
   state.layout.paperPreset = 'RECEIPT_STD';
   state.layout.landscape = true;
   state.layout.pageGuideStyle = 'none';
+  if (state.docPages?.[activeDocPageIndex]) state.docPages[activeDocPageIndex].bgAssetKey = null;
   state.elements = createReceiptDemoBoxes();
   selectedBoxId = state.elements[0]?.id || null;
   commitSnapshot();
@@ -1838,6 +1988,7 @@ $('quick-multisign-btn').addEventListener('click', () => {
   state.layout.paperPreset = 'A4';
   state.layout.landscape = false;
   state.layout.pageGuideStyle = 'none';
+  if (state.docPages?.[activeDocPageIndex]) state.docPages[activeDocPageIndex].bgAssetKey = null;
   state.elements = createA4MultiSignDemoBoxes();
   selectedBoxId = state.elements[0]?.id || null;
   commitSnapshot();
@@ -1853,6 +2004,7 @@ $('preset-comp-btn').addEventListener('click', () => {
   state.layout.paperPreset = 'A4';
   state.layout.landscape = false;
   state.layout.pageGuideStyle = 'composition';
+  if (state.docPages?.[activeDocPageIndex]) state.docPages[activeDocPageIndex].bgAssetKey = null;
   state.elements = [createCompositionPageBox(SAMPLE_TEXT)];
   selectedBoxId = state.elements[0].id;
   commitSnapshot();
@@ -2309,10 +2461,19 @@ $('import-bg-input').addEventListener('change', (e) => {
 });
 
 $('bg-clear-btn').addEventListener('click', async () => {
-  applyBgDataUrl(null);
-  await clearBackgroundImage();
+  const curDocPage = state.docPages?.[activeDocPageIndex];
+  if (curDocPage?.bgAssetKey) {
+    const k = curDocPage.bgAssetKey;
+    curDocPage.bgAssetKey = null;
+    pageBgImageCache.delete(k);
+    await clearBackgroundImage(k);
+    syncActivePageBackground();
+  } else {
+    applyBgDataUrl(null);
+    await clearBackgroundImage();
+  }
   saveAppState(state);
-  showToast('已清除页面背景底图', 'info');
+  showToast('已清除当前页背景底图', 'info');
 });
 
 const bindBgInput = (id, key, parser = (v) => v, onAfter) => {
@@ -2321,7 +2482,7 @@ const bindBgInput = (id, key, parser = (v) => v, onAfter) => {
   el.addEventListener(evt, (e) => {
     state.background[key] = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
     onAfter?.(state.background[key]);
-    preview.setBackgroundImage(bgImageEl, state.background);
+    syncActivePageBackground();
     saveAppState(state);
   });
 };
@@ -2335,9 +2496,244 @@ bindBgInput('bg-scale', 'scale', Number);
 bindBgInput('bg-offset-x', 'offsetXMm', Number);
 bindBgInput('bg-offset-y', 'offsetYMm', Number);
 
+// ---- 页面大纲内一键套用 KV 字体 ----
+$('outline-apply-page-kv-btn')?.addEventListener('click', async () => {
+  const val = $('outline-batch-kv-select')?.value || 'auto';
+  const label = $('outline-batch-kv-select')?.selectedOptions?.[0]?.textContent || val;
+  const cnt = await applyKvFontToPages(val, { allPages: false });
+  showToast(cnt > 0 ? `已为当前页 ${cnt} 个手写框套用「${label}」` : '当前页没有可更新的手写文本框', 'success');
+});
+
+$('outline-apply-all-kv-btn')?.addEventListener('click', async () => {
+  const val = $('outline-batch-kv-select')?.value || 'auto';
+  const label = $('outline-batch-kv-select')?.selectedOptions?.[0]?.textContent || val;
+  const cnt = await applyKvFontToPages(val, { allPages: true });
+  showToast(cnt > 0 ? `已为全部页面共 ${cnt} 个手写框套用「${label}」` : '当前文档没有可更新的手写文本框', 'success');
+});
+
+// ---- PDF 填表多页导入（红字约定为手写 + 每页独立底图） ----
+const pdfImportDialog = $('pdf-import-dialog');
+let activePdfImportSession = null;
+
+async function renderPdfImportDialog() {
+  const listEl = $('pdf-import-pages-list');
+  const sumEl = $('pdf-import-summary');
+  const confirmBtn = $('pdf-import-confirm-btn');
+  if (!listEl || !sumEl || !confirmBtn) return;
+  listEl.innerHTML = '';
+
+  const parsed = activePdfImportSession?.parsed;
+  if (!parsed || !parsed.pages?.length) {
+    sumEl.textContent = '未能识别 PDF 页面';
+    confirmBtn.disabled = true;
+    return;
+  }
+
+  const skipEmpty = Boolean($('pdf-skip-empty-pages')?.checked);
+  let totalFields = 0;
+  let totalKvAuto = 0;
+  let selectedPageCount = 0;
+
+  for (const pg of parsed.pages) {
+    if (skipEmpty && pg.redFieldCount === 0) {
+      pg._included = false;
+    } else if (pg._included === undefined) {
+      pg._included = true;
+    } else if (!skipEmpty && pg.redFieldCount === 0 && pg._userToggled !== true) {
+      pg._included = true;
+    }
+
+    if (pg._included) {
+      selectedPageCount++;
+      totalFields += pg.redFieldCount;
+      totalKvAuto += pg.kvMatchedCount;
+    }
+
+    const card = document.createElement('div');
+    card.className = `pdf-page-card${pg.redFieldCount === 0 ? ' is-empty' : ''}`;
+
+    const thumb = document.createElement('img');
+    thumb.className = 'pdf-page-thumb';
+    thumb.src = pg.thumbDataUrl;
+    thumb.alt = `第 ${pg.pageNumber} 页缩略图`;
+
+    const meta = document.createElement('div');
+    meta.className = 'pdf-page-meta';
+
+    const head = document.createElement('div');
+    head.className = 'pdf-page-head';
+    const chkLbl = document.createElement('label');
+    chkLbl.className = 'checkbox-inline';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = Boolean(pg._included);
+    cb.addEventListener('change', () => {
+      pg._included = cb.checked;
+      pg._userToggled = true;
+      renderPdfImportDialog();
+    });
+    const titleSp = document.createElement('span');
+    titleSp.textContent = `第 ${pg.pageNumber} 页 (${pg.widthMm}×${pg.heightMm}mm)`;
+    chkLbl.append(cb, titleSp);
+
+    const cntBadge = document.createElement('span');
+    cntBadge.className = 'pill-count';
+    cntBadge.textContent = pg.redFieldCount > 0 ? `${pg.redFieldCount} 处红字` : '无红字（纯底表）';
+    head.append(chkLbl, cntBadge);
+
+    const chips = document.createElement('div');
+    chips.className = 'pdf-field-chips';
+    if (pg.previewItems.length === 0) {
+      const emptyTag = document.createElement('span');
+      emptyTag.className = 'helper-text';
+      emptyTag.textContent = '未检测到红字；勾选可保留空白底表或调宽松灵敏度重试';
+      chips.appendChild(emptyTag);
+    } else {
+      for (const item of pg.previewItems) {
+        const chip = document.createElement('span');
+        chip.className = `pdf-field-chip${item.autoKv ? ' is-kv' : ''}`;
+        const previewTxt = item.text.replace(/\s+/g, ' ').slice(0, 18);
+        chip.textContent = item.autoKv ? `✍️ ${previewTxt} (自动KV)` : previewTxt;
+        chip.title = item.text;
+        chips.appendChild(chip);
+      }
+    }
+
+    meta.append(head, chips);
+    card.append(thumb, meta);
+    listEl.appendChild(card);
+  }
+
+  const presetInfo =
+    parsed.paperMatch.paperPreset === 'CUSTOM'
+      ? `自定义 ${parsed.paperMatch.customWidthMm}×${parsed.paperMatch.customHeightMm}mm`
+      : `${parsed.paperMatch.paperPreset}${parsed.paperMatch.landscape ? ' (横向)' : ''}`;
+  sumEl.textContent = `共 ${parsed.pageCount} 页（匹配纸型：${presetInfo}）· 拟导入 ${selectedPageCount} 页，提取 ${totalFields} 个红字手写框（其中 ${totalKvAuto} 个自动命中 KV 签字人）`;
+  confirmBtn.disabled = selectedPageCount === 0;
+}
+
+async function runPdfParse() {
+  if (!activePdfImportSession?.buffer) return;
+  const sumEl = $('pdf-import-summary');
+  const confirmBtn = $('pdf-import-confirm-btn');
+  if (sumEl) sumEl.textContent = '正在加载 PDF 解析引擎与识别红字，请稍候...';
+  if (confirmBtn) confirmBtn.disabled = true;
+
+  try {
+    const sensitivity = $('pdf-red-sensitivity')?.value || 'normal';
+    const eraseRedFromBg = Boolean($('pdf-erase-red-bg')?.checked ?? true);
+    const defaultKvFontId = $('pdf-default-kv-select')?.value || 'auto';
+    const parsed = await parsePdfFormDocument(activePdfImportSession.buffer, {
+      sensitivity,
+      eraseRedFromBg,
+      defaultKvFontId,
+      signerBindings: state.signerBindings || [],
+      hasSignatureFn: (name) => fontEngine.hasSignature(name),
+      onProgress: (cur, total) => {
+        if (sumEl) sumEl.textContent = `正在识别第 ${cur}/${total} 页红字与生成去红底图...`;
+      },
+    });
+    activePdfImportSession.parsed = parsed;
+    await renderPdfImportDialog();
+  } catch (err) {
+    if (sumEl) sumEl.textContent = `PDF 解析失败：${err.message}`;
+    showToast(`PDF 导入失败：${err.message}`, 'error');
+  }
+}
+
+async function openPdfImportFlow(file) {
+  if (!file) return;
+  populateFontSelectElement($('pdf-default-kv-select'), { includeAuto: true, includeKv: true, includeSignatures: false });
+  const buffer = await file.arrayBuffer();
+  activePdfImportSession = {
+    fileName: file.name,
+    buffer,
+    parsed: null,
+  };
+  if ($('pdf-import-pages-list')) $('pdf-import-pages-list').innerHTML = '';
+  pdfImportDialog?.showModal();
+  await runPdfParse();
+}
+
+$('import-pdf-form-input')?.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (file) await openPdfImportFlow(file);
+});
+
+$('pdf-reparse-btn')?.addEventListener('click', () => runPdfParse());
+$('pdf-skip-empty-pages')?.addEventListener('change', () => renderPdfImportDialog());
+$('pdf-import-close-btn')?.addEventListener('click', () => pdfImportDialog?.close());
+$('pdf-import-cancel-btn')?.addEventListener('click', () => pdfImportDialog?.close());
+
+$('pdf-import-confirm-btn')?.addEventListener('click', async () => {
+  const parsed = activePdfImportSession?.parsed;
+  if (!parsed) return;
+  const chosenPages = parsed.pages.filter((p) => p._included);
+  if (chosenPages.length === 0) {
+    return showToast('请至少勾选 1 页用于导入', 'warning');
+  }
+
+  closeInlineEditor();
+  importedGcodePage = null;
+  if (state.batchMode) state.batchMode.enabled = false;
+
+  // 应用匹配的 PDF 纸张尺寸并切换为无辅助线底图填表模式
+  state.layout.paperPreset = parsed.paperMatch.paperPreset;
+  state.layout.landscape = Boolean(parsed.paperMatch.landscape);
+  state.layout.customWidthMm = parsed.paperMatch.customWidthMm;
+  state.layout.customHeightMm = parsed.paperMatch.customHeightMm;
+  state.layout.pageGuideStyle = 'none';
+
+  state.background.visible = true;
+  state.background.fitMode = 'stretch';
+  state.background.scale = 1;
+  state.background.offsetXMm = 0;
+  state.background.offsetYMm = 0;
+  if (Number(state.background.opacity || 0) < 0.25) state.background.opacity = 0.72;
+
+  const stamp = Date.now().toString(36).slice(-5);
+  const newDocPages = [];
+  for (let i = 0; i < chosenPages.length; i++) {
+    const srcPg = chosenPages[i];
+    const assetKey = `pdf_bg_${stamp}_${i + 1}`;
+    if (srcPg.bgDataUrl) {
+      const img = await loadImageFromDataUrl(srcPg.bgDataUrl);
+      if (img) pageBgImageCache.set(assetKey, { dataUrl: srcPg.bgDataUrl, img });
+      await saveBackgroundImage(srcPg.bgDataUrl, assetKey);
+    }
+    newDocPages.push(createDocPage(srcPg.elements, `pg_pdf_${stamp}_${i + 1}`, assetKey));
+  }
+
+  state.docPages = newDocPages;
+  activeDocPageIndex = 0;
+  activePageIndex = 0;
+  selectedBoxId = null;
+
+  commitSnapshot();
+  syncControlsFromState();
+  preview._needsInitialFit = true;
+  await rebuildDocument({ resetPlayback: true, focusDocPageIndex: 0 });
+  syncRightInspector();
+  updateFloatBarPosition();
+  pdfImportDialog?.close();
+  const totalBoxes = newDocPages.reduce((s, pg) => s + pg.elements.length, 0);
+  showToast(
+    `已导入 ${newDocPages.length} 页填表画布（提取 ${totalBoxes} 个红字手写框），可在右侧大纲为每页或整批选择 KV 字体`,
+    'success'
+  );
+});
+
 // ---- 导入 / 导出模板、SVG 组件与外部 G-code ----
-$('export-tpl-btn').addEventListener('click', () => {
-  const json = exportReceiptTemplateJson(state, bgDataUrl);
+$('export-tpl-btn').addEventListener('click', async () => {
+  const pageBgMap = {};
+  for (const pg of state.docPages || []) {
+    if (!pg?.bgAssetKey) continue;
+    const cached = pageBgImageCache.get(pg.bgAssetKey);
+    const dataUrl = cached?.dataUrl || (await loadBackgroundImage(pg.bgAssetKey));
+    if (dataUrl) pageBgMap[pg.bgAssetKey] = dataUrl;
+  }
+  const json = exportReceiptTemplateJson(state, bgDataUrl, Object.keys(pageBgMap).length ? pageBgMap : null);
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -2364,6 +2760,14 @@ $('import-tpl-input').addEventListener('change', async (e) => {
     if (data.pageGuideStyle) state.layout.pageGuideStyle = data.pageGuideStyle;
     if (Array.isArray(data.signerBindings)) state.signerBindings = data.signerBindings;
     if (data.background) state.background = { ...state.background, ...data.background };
+    if (data.pageBackgroundDataUrls && typeof data.pageBackgroundDataUrls === 'object') {
+      for (const [k, dUrl] of Object.entries(data.pageBackgroundDataUrls)) {
+        if (!dUrl) continue;
+        const img = await loadImageFromDataUrl(dUrl);
+        if (img) pageBgImageCache.set(k, { dataUrl: dUrl, img });
+        await saveBackgroundImage(dUrl, k);
+      }
+    }
     if (data.backgroundImageDataUrl) {
       applyBgDataUrl(data.backgroundImageDataUrl);
       await saveBackgroundImage(data.backgroundImageDataUrl);
@@ -2437,7 +2841,7 @@ $('kv-add-btn').addEventListener('click', () => {
     });
   }
   $('kv-add-key').value = '';
-  renderSignerKvList();
+  refreshAllFontSelects();
   syncRightInspector();
   rebuildDocument();
   showToast(`已绑定签字人「${key}」`, 'success');
@@ -2445,7 +2849,7 @@ $('kv-add-btn').addEventListener('click', () => {
 
 $('demo-kv-btn').addEventListener('click', () => {
   state.signerBindings = DEFAULT_SIGNER_BINDINGS.map((b) => ({ ...b }));
-  renderSignerKvList();
+  refreshAllFontSelects();
   syncRightInspector();
   rebuildDocument();
   showToast('已恢复默认 4 组签字人 KV 示例', 'info');
@@ -4084,7 +4488,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && /^https?
 
 // ---- 面向 AI Agent 与自动化测试的结构化 API (window.MakeDieWrite & WebMCP) ----
 const MakeDieWriteApi = {
-  version: '20261210r14',
+  version: '20261214r15',
 
   getState() {
     const page = pages[activePageIndex];
@@ -4406,6 +4810,11 @@ const MakeDieWriteApi = {
     return { activePageIndex, activeDocPageIndex, pageCount: pages.length };
   },
 
+  async applyPageKvFont(fontId = 'auto', { allPages = false } = {}) {
+    const count = await applyKvFontToPages(fontId, { allPages: Boolean(allPages) });
+    return { updatedCount: count, fontId };
+  },
+
   async importTemplate(tplObjOrJson) {
     const jsonStr = typeof tplObjOrJson === 'string' ? tplObjOrJson : JSON.stringify(tplObjOrJson);
     const parsed = parseReceiptTemplateJson(jsonStr);
@@ -4427,6 +4836,7 @@ const MakeDieWriteApi = {
       { name: 'duplicatePage', description: 'Duplicate the active canvas page into a new page' },
       { name: 'deletePage', description: 'Delete a canvas page by index' },
       { name: 'selectPage', description: 'Switch active canvas page by index' },
+      { name: 'applyPageKvFont', description: 'Apply a KV font rule (e.g. kv:张三) to boxes on current page or all pages' },
       { name: 'setLocale', description: 'Switch interface language (zh-CN | en | ja)' },
       { name: 'setTheme', description: 'Set theme mode (auto | light | dark)' },
       { name: 'listBoxes', description: 'List all layout elements on the sheet with geometry and text' },

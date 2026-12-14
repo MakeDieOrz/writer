@@ -271,6 +271,48 @@ export function resolveBoxFontBinding(el, layoutConfig = {}, signerBindings = []
         };
       }
     }
+    if (explicit.startsWith('kv:')) {
+      const kvKey = explicit.slice(3).trim();
+      const rule = Array.isArray(signerBindings)
+        ? signerBindings.find((b) => String(b?.key || '').trim() === kvKey)
+        : null;
+      if (rule) {
+        const offX = boxOffX + Number(rule.offsetXMm || 0);
+        const offY = boxOffY + Number(rule.offsetYMm || 0);
+        const skew = boxSkew + Number(rule.skewDeg || 0);
+        const tps = boxTps ?? rule.tpsStrength ?? layoutConfig.tpsStrength;
+        const sizeScale = Number(rule.sizeScale || 1);
+        const trimmedText = String(el?.text || '').trim();
+        if (rule.useSignature && trimmedText === kvKey && fontEngine?.hasSignature?.(kvKey)) {
+          return {
+            type: 'signature',
+            signatureName: kvKey,
+            signature: fontEngine.getSignature(kvKey),
+            fontId: rule.fontId && rule.fontId !== 'auto' ? rule.fontId : globalFontId,
+            offsetXMm: offX,
+            offsetYMm: offY,
+            skewDeg: skew,
+            sizeScale,
+            tpsStrength: tps,
+            source: 'kv',
+            label: `KV:✍️${kvKey}`,
+          };
+        }
+        const fid = rule.fontId && rule.fontId !== 'auto' ? rule.fontId : globalFontId;
+        return {
+          type: 'font',
+          fontId: fid,
+          kvKey,
+          offsetXMm: offX,
+          offsetYMm: offY,
+          skewDeg: skew,
+          sizeScale,
+          tpsStrength: tps,
+          source: 'kv',
+          label: `KV:${kvKey}(${getFontName(fid)})`,
+        };
+      }
+    }
     return {
       type: 'font',
       fontId: explicit,

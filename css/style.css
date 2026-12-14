@@ -2551,4 +2551,125 @@ dialog.modal::backdrop {
   font-weight: 700;
 }
 
+/* 大纲内 KV 批量设置与逐框快捷下拉 */
+.outline-kv-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.outline-kv-toolbar select {
+  flex: 1 1 110px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.outline-kv-select {
+  flex: 0 1 116px;
+  min-width: 72px;
+  max-width: 124px;
+  font-size: 11px !important;
+  padding: 2px 4px;
+}
+
+/* PDF 填表多页导入预览 */
+.pdf-import-options {
+  margin-bottom: 10px;
+}
+
+.pdf-import-options .form-grid.three-col {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  align-items: end;
+}
+
+.pdf-import-pages-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.pdf-page-card {
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  align-items: flex-start;
+}
+
+.pdf-page-card.is-empty {
+  opacity: 0.72;
+}
+
+.pdf-page-thumb {
+  width: 72px;
+  height: 102px;
+  object-fit: contain;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.pdf-page-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pdf-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pdf-page-head .pill-count {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pdf-field-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 76px;
+  overflow-y: auto;
+}
+
+.pdf-field-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.pdf-field-chip.is-kv {
+  border-color: rgba(5, 150, 105, 0.45);
+  background: rgba(5, 150, 105, 0.12);
+  color: #059669;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .pdf-field-chip.is-kv {
+  color: #34d399;
+}
+
+
 

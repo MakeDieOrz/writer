@@ -361,8 +361,12 @@ export class CanvasPreview {
         this.render();
         return;
       }
+      const pdfFile = files.find((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
       const gfontFiles = files.filter((f) => /\.gfont$/i.test(f.name));
-      if (gfontFiles.length > 0) {
+      if (pdfFile) {
+        e.preventDefault();
+        this.callbacks.onDropPdfFile?.(pdfFile);
+      } else if (gfontFiles.length > 0) {
         e.preventDefault();
         this.callbacks.onDropGfontFiles?.(gfontFiles);
       } else if (/\.svg$/i.test(file.name) || file.type === 'image/svg+xml') {
