@@ -133,6 +133,7 @@ const pageBgImageCache = new Map();
 let bgSyncSeq = 0;
 let msSearchFilter = '';
 let batchWriteActive = false;
+let outlineShowAll = false;
 
 // Undo history stack (stores JSON snapshots before mutations)
 const undoStack = [];
@@ -1051,7 +1052,32 @@ function renderPageOutline() {
     listEl.innerHTML = '<div class="muted-cell">画布暂无组件，可从左侧拖入文本框、签名或导入 PDF 填表</div>';
     return;
   }
-  for (const el of els) {
+
+  const MAX_INITIAL_ROWS = 60;
+  const visibleCount = outlineShowAll ? els.length : Math.min(els.length, MAX_INITIAL_ROWS);
+
+  // 构建 2 份下拉模板并克隆，避免 600+ 单元格表单重复遍历生成数万个 option 节点导致卡顿
+  let textSelectTemplate = null;
+  let sigSelectTemplate = null;
+  const getSelectTemplate = (isSigKind) => {
+    if (isSigKind) {
+      if (!sigSelectTemplate) {
+        sigSelectTemplate = document.createElement('select');
+        sigSelectTemplate.className = 'select-xs outline-kv-select';
+        populateFontSelectElement(sigSelectTemplate, { includeAuto: true, includeKv: true, includeSignatures: true });
+      }
+      return sigSelectTemplate;
+    }
+    if (!textSelectTemplate) {
+      textSelectTemplate = document.createElement('select');
+      textSelectTemplate.className = 'select-xs outline-kv-select';
+      populateFontSelectElement(textSelectTemplate, { includeAuto: true, includeKv: true, includeSignatures: false });
+    }
+    return textSelectTemplate;
+  };
+
+  for (let i = 0; i < visibleCount; i++) {
+    const el = els[i];
     const row = document.createElement('div');
     row.className = 'outline-item';
 
@@ -1093,14 +1119,8 @@ function renderPageOutline() {
     });
 
     if (el.kind === 'text' || el.kind === 'signature') {
-      const sel = document.createElement('select');
-      sel.className = 'select-xs outline-kv-select';
+      const sel = getSelectTemplate(el.kind === 'signature').cloneNode(true);
       sel.setAttribute('aria-label', `${el.name || '字段'} 字体/KV`);
-      populateFontSelectElement(sel, {
-        includeAuto: true,
-        includeKv: true,
-        includeSignatures: el.kind === 'signature',
-      });
       const curVal = el.fontId || 'auto';
       sel.value = Array.from(sel.options).some((o) => o.value === curVal) ? curVal : 'auto';
       sel.addEventListener('click', (e) => e.stopPropagation());
@@ -1121,6 +1141,19 @@ function renderPageOutline() {
       row.append(ico, title, meta, del);
     }
     listEl.appendChild(row);
+  }
+
+  if (els.length > visibleCount) {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'btn btn-xs btn-ghost';
+    moreBtn.style.width = '100%';
+    moreBtn.textContent = `展开剩余 ${els.length - visibleCount} 个组件（共 ${els.length} 个）`;
+    moreBtn.addEventListener('click', () => {
+      outlineShowAll = true;
+      renderPageOutline();
+    });
+    listEl.appendChild(moreBtn);
   }
 }
 
@@ -1809,6 +1842,7 @@ async function rebuildDocument({ resetPlayback = false, focusDocPageIndex = null
 
 function selectCanvasPage(idx, { focusDoc = true } = {}) {
   closeInlineEditor();
+  outlineShowAll = false;
   activePageIndex = Math.max(0, Math.min(pages.length - 1, idx));
   const targetDocIdx = pages[activePageIndex]?.docPageIndex;
   if (focusDoc && targetDocIdx !== undefined && !state.batchMode?.enabled) {
@@ -2890,6 +2924,7 @@ $('pdf-import-confirm-btn')?.addEventListener('click', async () => {
   activeDocPageIndex = 0;
   activePageIndex = 0;
   selectedBoxId = null;
+  outlineShowAll = false;
 
   commitSnapshot();
   syncControlsFromState();
@@ -4677,7 +4712,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && /^https?
 
 // ---- 面向 AI Agent 与自动化测试的结构化 API (window.MakeDieWrite & WebMCP) ----
 const MakeDieWriteApi = {
-  version: '20261215r16',
+  version: '20261215r17',
 
   getState() {
     const page = pages[activePageIndex];

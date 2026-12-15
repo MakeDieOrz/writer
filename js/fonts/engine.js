@@ -5,6 +5,7 @@ import { parseCustomJsonFont } from './custom-font.js';
 
 const PERSONAL_STORAGE_KEY = 'grbl_writer_personal_glyphs_v1';
 const SIGNATURES_STORAGE_KEY = 'grbl_writer_signatures_v1';
+const DIRECT_VECTOR_MARKS = new Set(['×', '✕', '✖', '✗', '✘', '√', '✓', '✔', '○', '△', '÷', '±']);
 
 /**
  * 统一矢量字体调度引擎。
@@ -326,6 +327,9 @@ export class FontEngine {
         font.kind === 'local_binary' ||
         font.kind === 'github_remote'
       ) {
+        if (DIRECT_VECTOR_MARKS.has(char) && hasHersheyGlyph(char)) {
+          return getHersheyGlyph(char);
+        }
         const refMedians = isCjkChar(char) ? getCachedHanziGlyphSync(char) : null;
         return extractSkeletonGlyph(char, font.cssFamily, {
           mode: config.ttfStrokeMode || 'median_fit',

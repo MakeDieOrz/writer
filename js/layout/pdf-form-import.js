@@ -361,11 +361,10 @@ export function extractRedGlyphRunsFromOperatorList(opList, viewportMm, commonOb
       if (typeof item === 'number') {
         const delta = (u * item * s) / 1000;
         const nextS = S + delta;
-        // Word 在一行内按 Tab/空格排版时，TJ 中会出现较大负值跳距：遇到超过 ~1.15 倍字号的跳转拆分为独立字段
-        if (Math.abs(delta) > s * 1.15) {
+        // WPS/Excel 常把整行几十个单元格打包在一条 TJ 中，跨格跳距约 -700~-1210（>=0.28 em），
+        // 字内微调仅 -10 左右；按 >=0.28 em 拆成独立片段，同格内无竖线隔断的英文空格会由聚类阶段自动重新拼接
+        if (Math.abs(delta) > s * 0.28) {
           flushBuf();
-        } else if (delta > s * 0.25 && buf && !buf.endsWith(' ')) {
-          buf += ' ';
         }
         S = nextS;
         continue;
@@ -655,9 +654,13 @@ export function clusterRedGlyphRunsToBoxes(runs, options = {}) {
     }
 
     const xMm = round1(clamp(blk.minXMm, 0, Math.max(0, pageWidthMm - fontSizeMm)));
-    const extraW = allowOverflow ? Math.max(fontSizeMm * 1.0, 3.8) : Math.max(fontSizeMm * 0.8, 3);
+    const compactShort = trimmed.length <= 2 && !trimmed.includes('\n');
+    const extraW = compactShort
+      ? (allowOverflow ? Math.max(fontSizeMm * 0.45, 1.8) : Math.max(fontSizeMm * 0.3, 1.2))
+      : (allowOverflow ? Math.max(fontSizeMm * 1.0, 3.8) : Math.max(fontSizeMm * 0.8, 3));
     const rawW = blk.maxRightMm - blk.minXMm + extraW;
-    const widthMm = round1(clamp(rawW, Math.max(fontSizeMm * 1.5, 6), Math.max(6, pageWidthMm - xMm)));
+    const minW = compactShort ? Math.max(fontSizeMm * 1.05, 4.2) : Math.max(fontSizeMm * 1.5, 6);
+    const widthMm = round1(clamp(rawW, minW, Math.max(minW, pageWidthMm - xMm)));
 
     const isSingleLine = blk.lines.length === 1;
     const singleTrim = isSingleLine ? trimmed.trim() : '';
@@ -711,8 +714,8 @@ function makeDividerCheckers(imageData, pxPerMmX, pxPerMmY) {
   };
 
   const hasHorizontalDivider = (lineA, lineB) => {
-    const y0 = Math.max(0, Math.floor((lineA.baselineYMm + 0.2) * pxPerMmY));
-    const y1 = Math.min(height - 1, Math.ceil((lineB.baselineYMm - lineB.fontSizeMm * 0.7) * pxPerMmY));
+    const y0 = Math.max(0, Math.floor((lineA.baselineYMm - 0.15) * pxPerMmY));
+    const y1 = Math.min(height - 1, Math.ceil((lineB.baselineYMm - lineB.fontSizeMm * 0.6) * pxPerMmY));
     if (y1 - y0 < 1) return false;
     const x0 = Math.max(0, Math.floor(Math.min(lineA.xMm, lineB.xMm) * pxPerMmX));
     const x1 = Math.min(width - 1, Math.ceil(Math.max(lineA.rightMm, lineB.rightMm) * pxPerMmX));
@@ -732,11 +735,13 @@ function makeDividerCheckers(imageData, pxPerMmX, pxPerMmY) {
   };
 
   const hasVerticalDivider = (runA, runB) => {
-    const x0 = Math.max(0, Math.floor(runA.rightMm * pxPerMmX));
-    const x1 = Math.min(width - 1, Math.ceil(runB.xMm * pxPerMmX));
+    const padX = Math.max(1, Math.round(0.45 * pxPerMmX));
+    const padY = Math.max(1, Math.round(0.5 * pxPerMmY));
+    const x0 = Math.max(0, Math.floor(runA.rightMm * pxPerMmX) - padX);
+    const x1 = Math.min(width - 1, Math.ceil(runB.xMm * pxPerMmX) + padX);
     if (x1 - x0 < 1) return false;
-    const y0 = Math.max(0, Math.floor(Math.min(runA.topMm, runB.topMm) * pxPerMmY));
-    const y1 = Math.min(height - 1, Math.ceil(Math.max(runA.bottomMm, runB.bottomMm) * pxPerMmY));
+    const y0 = Math.max(0, Math.floor(Math.min(runA.topMm, runB.topMm) * pxPerMmY) - padY);
+    const y1 = Math.min(height - 1, Math.ceil(Math.max(runA.bottomMm, runB.bottomMm) * pxPerMmY) + padY);
     const span = y1 - y0;
     if (span < 4) return false;
     for (let px = x0; px <= x1; px++) {

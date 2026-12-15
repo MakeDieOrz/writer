@@ -916,14 +916,16 @@ export class CanvasPreview {
         ctx.setLineDash([4, 3]);
         ctx.strokeRect(bx, by, bw, bh);
         ctx.setLineDash([]);
-        ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(71, 85, 105, 0.72)';
-        ctx.font = '10px sans-serif';
-        const iconPrefix = isSig ? '✍️' : isMultiSig ? '👥' : isSvg ? '🖼️' : '';
-        const subTag =
-          box.resolvedFontLabel && bw > 105
-            ? `${iconPrefix}${box.name || ''} · ${box.resolvedFontLabel}`
-            : `${iconPrefix}${box.name || ''}`;
-        ctx.fillText(subTag, bx + 2, Math.max(32, by - 3));
+        if (boxes.length <= 30 && bw >= 46) {
+          ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(71, 85, 105, 0.72)';
+          ctx.font = '10px sans-serif';
+          const iconPrefix = isSig ? '✍️' : isMultiSig ? '👥' : isSvg ? '🖼️' : '';
+          const subTag =
+            box.resolvedFontLabel && bw > 105
+              ? `${iconPrefix}${box.name || ''} · ${box.resolvedFontLabel}`
+              : `${iconPrefix}${box.name || ''}`;
+          ctx.fillText(subTag, bx + 2, Math.max(32, by - 3));
+        }
       }
       ctx.restore();
     }
