@@ -143,6 +143,7 @@ function parseGlyph(char) {
   if (PARSED_CACHE.has(char)) return PARSED_CACHE.get(char);
   const def = RAW_GLYPHS[char];
   if (!def) return null;
+  const xShift = def.w * 0.5 - 0.5;
   const strokes = def.p
     ? def.p.split('|').map((seg) =>
         seg
@@ -150,7 +151,7 @@ function parseGlyph(char) {
           .split(/\s+/)
           .map((pair) => {
             const [x, y] = pair.split(',').map(Number);
-            return { x: x / 10, y: y / 10 };
+            return { x: x / 10 + xShift, y: y / 10 };
           })
       )
     : [];

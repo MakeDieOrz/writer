@@ -385,9 +385,17 @@ export function extractTextRunsFromOperatorList(opList, viewportMm, commonObjs, 
       const stepS = isVert ? advWidth * g - d * l : advWidth * g + d * l;
 
       if (ch) {
-        if (bufStartS === null) bufStartS = S;
+        if (bufStartS === null) {
+          if (!ch.trim()) {
+            S += stepS;
+            continue;
+          }
+          bufStartS = S;
+        }
         buf += ch;
-        bufEndS = S + Math.max(0, stepS);
+        if (ch.trim()) {
+          bufEndS = S + Math.max(0, stepS);
+        }
       }
       S += stepS;
     }
@@ -1193,7 +1201,7 @@ export function buildCellMappedFormBoxes({
   };
 
   const cellRed = Array.from({ length: cells.length }, () => []);
-  const cellHasBlack = new Uint8Array(cells.length);
+  const cellBlack = Array.from({ length: cells.length }, () => []);
   const outsideRed = [];
 
   for (const r of redRuns) {
@@ -1205,7 +1213,7 @@ export function buildCellMappedFormBoxes({
   for (const b of otherRuns) {
     if (!b || !b.text?.trim()) continue;
     const idx = findEnclosingCellIndex(b);
-    if (idx >= 0) cellHasBlack[idx] = 1;
+    if (idx >= 0) cellBlack[idx].push(b);
   }
 
   const signerKeys = new Set(signerBindings.map((b) => String(b?.key || '').trim()).filter(Boolean));
@@ -1217,7 +1225,8 @@ export function buildCellMappedFormBoxes({
   for (let i = 0; i < cells.length; i++) {
     const c = cells[i];
     const rList = cellRed[i];
-    const hasBlack = Boolean(cellHasBlack[i]);
+    const bList = cellBlack[i];
+    const hasBlack = bList.length > 0;
 
     if (rList.length > 0 && hasBlack) {
       // 同格既有黑色文字又有红色填空，按红字精确位置保留而不覆盖黑色印刷字
@@ -1232,11 +1241,29 @@ export function buildCellMappedFormBoxes({
         defaultKvFontId,
         allowOverflow,
       });
+      const cellMidY = c.yMm + c.heightMm / 2;
       for (const sb of subBoxes) {
         redSeq++;
         sb.id = `pdf_${stamp}_p${pageNumber}_c${i}_${redSeq}`;
         sb.name = `红字 #${redSeq} · ${sb.text.replace(/\s+/g, ' ').slice(0, 10)}`;
         sb.fromTableCell = true;
+        if (!sb.text.includes('\n') && sb.fontSizeMm <= c.heightMm * 1.2) {
+          sb.yMm = round1(c.yMm);
+          sb.heightMm = round1(c.heightMm);
+          sb.lineHeightMm = round1(Math.max(sb.fontSizeMm * 1.08, c.heightMm));
+          let rightBlack = null;
+          for (const b of bList) {
+            const bMidY = (b.topMm + b.bottomMm) / 2;
+            if (Math.abs(bMidY - cellMidY) > Math.max(c.heightMm * 0.65, sb.fontSizeMm)) continue;
+            if (b.xMm >= sb.xMm + Math.min(2.0, sb.fontSizeMm * 0.5)) {
+              if (!rightBlack || b.xMm < rightBlack.xMm) rightBlack = b;
+            }
+          }
+          const maxRight = Math.min(c.xMm + c.widthMm, rightBlack ? rightBlack.xMm - 0.4 : c.xMm + c.widthMm);
+          if (maxRight > sb.xMm + 2.5) {
+            sb.widthMm = round1(Math.min(sb.widthMm, maxRight - sb.xMm));
+          }
+        }
         boxes.push(sb);
       }
       continue;

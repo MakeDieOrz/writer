@@ -4733,7 +4733,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && /^https?
 
 // ---- 面向 AI Agent 与自动化测试的结构化 API (window.MakeDieWrite & WebMCP) ----
 const MakeDieWriteApi = {
-  version: '20261215r18',
+  version: '20261215r19',
 
   getState() {
     const page = pages[activePageIndex];

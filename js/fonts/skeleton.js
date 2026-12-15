@@ -704,7 +704,7 @@ function pointToSegmentDistSq(px, py, ax, ay, bx, by) {
  * 将标准单线笔顺（hanzi-writer-data）贴合到目标 TTF 字体的实际墨迹上：
  * 保留目标字体的高低宽窄、倾斜风味，同时恒定保证 100% 正确的笔画数、不断笔与真笔顺。
  */
-function fitMediansToTtfInk(bin, w, h, fontSize, pad, medianGlyph) {
+function fitMediansToTtfInk(bin, w, h, fontSize, xOrigin, yOrigin, medianGlyph) {
   if (!medianGlyph?.strokes?.length) return null;
 
   let inkMinX = w;
@@ -860,8 +860,8 @@ function fitMediansToTtfInk(bin, w, h, fontSize, pad, medianGlyph) {
 
   return fittedPxStrokes.map((pts) =>
     pts.map((p) => ({
-      x: (p.x - pad) / fontSize,
-      y: (p.y - pad) / fontSize,
+      x: (p.x - xOrigin) / fontSize,
+      y: (p.y - yOrigin) / fontSize,
     }))
   );
 }
@@ -899,10 +899,18 @@ export function extractSkeletonGlyph(
   const img = ctx.getImageData(0, 0, GRID, GRID).data;
   const bin = new Uint8Array(GRID * GRID);
   let hasPixels = false;
-  for (let i = 0; i < GRID * GRID; i++) {
-    if (img[i * 4 + 3] > 96) {
-      bin[i] = 1;
-      hasPixels = true;
+  let inkMinX = GRID;
+  let inkMaxX = -1;
+  for (let y = 0; y < GRID; y++) {
+    const row = y * GRID;
+    for (let x = 0; x < GRID; x++) {
+      const i = row + x;
+      if (img[i * 4 + 3] > 96) {
+        bin[i] = 1;
+        hasPixels = true;
+        if (x < inkMinX) inkMinX = x;
+        if (x > inkMaxX) inkMaxX = x;
+      }
     }
   }
 
@@ -912,11 +920,30 @@ export function extractSkeletonGlyph(
     return empty;
   }
 
-  const advance = Math.max(0.32, Math.min(1.08, metrics.width / fontSize));
+  const rawAdvance = metrics.width / fontSize;
+  const inkSpanNorm = inkMaxX >= inkMinX ? (inkMaxX - inkMinX + 1) / fontSize : 0;
+  const advance = Math.max(
+    0.32,
+    Math.min(1.12, Math.max(rawAdvance, inkSpanNorm > 0 ? inkSpanNorm + 0.08 : 0))
+  );
   const pad = (GRID - fontSize) / 2;
+  const cp = char.codePointAt(0) || 0;
+  let xOrigin = GRID / 2 - (advance * fontSize) / 2;
+  if (cp < 0x3000 && inkMaxX >= inkMinX) {
+    // ASCII 数字/英文/符号：按实际墨迹中心严格对齐到 [0 .. advance] 中央
+    xOrigin = (inkMinX + inkMaxX) / 2 - (advance * fontSize) / 2;
+  } else if (inkMaxX >= inkMinX) {
+    // 中文及全角标点：保留标点原始偏左/偏右视觉特征，同时防止溢出 [0 .. advance]
+    const minAllowed = inkMaxX - (advance - 0.03) * fontSize;
+    const maxAllowed = inkMinX + 0.03 * fontSize;
+    if (minAllowed <= maxAllowed) {
+      if (xOrigin < minAllowed) xOrigin = minAllowed;
+      if (xOrigin > maxAllowed) xOrigin = maxAllowed;
+    }
+  }
 
   if (mode === 'median_fit' && refMedians?.strokes?.length > 0) {
-    const fitted = fitMediansToTtfInk(bin, GRID, GRID, fontSize, pad, refMedians);
+    const fitted = fitMediansToTtfInk(bin, GRID, GRID, fontSize, xOrigin, pad, refMedians);
     if (fitted && fitted.length > 0) {
       const res = { width: advance, strokes: fitted };
       SKELETON_CACHE.set(cacheKey, res);
@@ -932,7 +959,7 @@ export function extractSkeletonGlyph(
 
   const normStrokes = pxStrokes.map((pts) =>
     pts.map((p) => ({
-      x: (p.x - pad) / fontSize,
+      x: (p.x - xOrigin) / fontSize,
       y: (p.y - pad) / fontSize,
     }))
   );

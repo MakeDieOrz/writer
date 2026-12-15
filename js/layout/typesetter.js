@@ -793,6 +793,30 @@ export function applyBatchRowToElements(elements, row = {}) {
   });
 }
 
+function measureVisualLineInkBounds(vLine, fontSize, charSpacing) {
+  let cursor = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (const item of vLine?.items || []) {
+    for (const stroke of item.glyph?.strokes || []) {
+      for (const p of stroke) {
+        const gx = cursor + p.x * fontSize;
+        const gy = p.y * fontSize;
+        if (gx < minX) minX = gx;
+        if (gx > maxX) maxX = gx;
+        if (gy < minY) minY = gy;
+        if (gy > maxY) maxY = gy;
+      }
+    }
+    cursor += item.width + charSpacing;
+  }
+
+  return Number.isFinite(minX) ? { minX, maxX, minY, maxY } : null;
+}
+
 function typesetSingleTemplate({
   list,
   widthMm,
@@ -910,13 +934,27 @@ function typesetSingleTemplate({
       fontEngine,
     });
 
+    const singleLineInk =
+      vLines.length === 1 ? measureVisualLineInkBounds(vLines[0], fontSize, charSpacing) : null;
     const topPadding =
-      align === 'center' && el.allowOverflow && vLines.length === 1 && lineHeight >= el.heightMm
+      (align === 'center' || el.fromTableCell) &&
+      el.allowOverflow &&
+      vLines.length === 1 &&
+      lineHeight >= el.heightMm
         ? (el.heightMm - fontSize) / 2
         : Math.max(0, (Math.min(lineHeight, el.heightMm) - fontSize) / 2);
     let pIdx = pageOffset;
     let page = ensurePage(pIdx);
     let lineTopY = el.yMm + offY + topPadding;
+    if (
+      el.fromTableCell &&
+      vLines.length === 1 &&
+      lineHeight >= el.heightMm &&
+      singleLineInk &&
+      singleLineInk.maxY - singleLineInk.minY >= fontSize * 0.25
+    ) {
+      lineTopY = el.yMm + offY + el.heightMm / 2 - (singleLineInk.minY + singleLineInk.maxY) / 2;
+    }
     const bottomLimit = el.yMm + offY + el.heightMm - fontSize * 0.35;
 
     for (const vLine of vLines) {
@@ -935,10 +973,20 @@ function typesetSingleTemplate({
 
       let cursorX = el.xMm + offX + (vLine.indentOffset || 0);
       if (align === 'center') {
-        const centerOffset = el.allowOverflow
-          ? (el.widthMm - vLine.width) / 2
-          : Math.max(0, (el.widthMm - vLine.width) / 2);
-        cursorX = el.xMm + offX + centerOffset + (vLine.indentOffset || 0);
+        const lineInk =
+          vLines.length === 1 ? singleLineInk : measureVisualLineInkBounds(vLine, fontSize, charSpacing);
+        if (lineInk && lineInk.maxX > lineInk.minX) {
+          const inkW = lineInk.maxX - lineInk.minX;
+          const opticalOffset = el.widthMm / 2 - (lineInk.minX + lineInk.maxX) / 2;
+          const centerOffset =
+            el.allowOverflow || inkW <= el.widthMm ? opticalOffset : Math.max(0, -lineInk.minX);
+          cursorX = el.xMm + offX + centerOffset + (vLine.indentOffset || 0);
+        } else {
+          const centerOffset = el.allowOverflow
+            ? (el.widthMm - vLine.width) / 2
+            : Math.max(0, (el.widthMm - vLine.width) / 2);
+          cursorX = el.xMm + offX + centerOffset + (vLine.indentOffset || 0);
+        }
       } else if (align === 'right') {
         cursorX = el.xMm + offX + Math.max(0, el.widthMm - vLine.width) + (vLine.indentOffset || 0);
       }

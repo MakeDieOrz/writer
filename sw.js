@@ -1,10 +1,10 @@
-const CACHE_NAME = 'makedie-write-v20261215r18';
+const CACHE_NAME = 'makedie-write-v20261215r19';
 
 const PRECACHE_URLS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/style.css?v=20261215r18',
+  './css/style.css?v=20261215r19',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
