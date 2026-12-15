@@ -1054,7 +1054,8 @@ function renderPageOutline() {
   }
 
   const MAX_INITIAL_ROWS = 60;
-  const visibleCount = outlineShowAll ? els.length : Math.min(els.length, MAX_INITIAL_ROWS);
+  const displayEls = [...els].sort((a, b) => Number(Boolean(a?.isEmptyCell)) - Number(Boolean(b?.isEmptyCell)));
+  const visibleCount = outlineShowAll ? displayEls.length : Math.min(displayEls.length, MAX_INITIAL_ROWS);
 
   // 构建 2 份下拉模板并克隆，避免 600+ 单元格表单重复遍历生成数万个 option 节点导致卡顿
   let textSelectTemplate = null;
@@ -1077,7 +1078,7 @@ function renderPageOutline() {
   };
 
   for (let i = 0; i < visibleCount; i++) {
-    const el = els[i];
+    const el = displayEls[i];
     const row = document.createElement('div');
     row.className = 'outline-item';
 
@@ -2744,13 +2745,17 @@ async function renderPdfImportDialog() {
 
   const skipEmpty = Boolean($('pdf-skip-empty-pages')?.checked);
   let totalFields = 0;
+  let totalEmptyCells = 0;
   let totalKvAuto = 0;
   let selectedPageCount = 0;
 
   for (const pg of parsed.pages) {
+    const hasFillable = pg.redFieldCount > 0 || (pg.emptyCellCount || 0) > 0;
     if (skipEmpty && pg.redFieldCount === 0) {
       pg._included = false;
     } else if (pg._included === undefined) {
+      pg._included = true;
+    } else if (!skipEmpty && !hasFillable && pg._userToggled !== true) {
       pg._included = true;
     } else if (!skipEmpty && pg.redFieldCount === 0 && pg._userToggled !== true) {
       pg._included = true;
@@ -2759,11 +2764,12 @@ async function renderPdfImportDialog() {
     if (pg._included) {
       selectedPageCount++;
       totalFields += pg.redFieldCount;
+      totalEmptyCells += pg.emptyCellCount || 0;
       totalKvAuto += pg.kvMatchedCount;
     }
 
     const card = document.createElement('div');
-    card.className = `pdf-page-card${pg.redFieldCount === 0 ? ' is-empty' : ''}`;
+    card.className = `pdf-page-card${!hasFillable ? ' is-empty' : ''}`;
 
     const thumb = document.createElement('img');
     thumb.className = 'pdf-page-thumb';
@@ -2791,7 +2797,15 @@ async function renderPdfImportDialog() {
 
     const cntBadge = document.createElement('span');
     cntBadge.className = 'pill-count';
-    cntBadge.textContent = pg.redFieldCount > 0 ? `${pg.redFieldCount} 处红字` : '无红字（纯底表）';
+    if (pg.redFieldCount > 0 && (pg.emptyCellCount || 0) > 0) {
+      cntBadge.textContent = `${pg.redFieldCount} 红字 · ${pg.emptyCellCount} 空白格`;
+    } else if (pg.redFieldCount > 0) {
+      cntBadge.textContent = `${pg.redFieldCount} 处红字`;
+    } else if ((pg.emptyCellCount || 0) > 0) {
+      cntBadge.textContent = `${pg.emptyCellCount} 个空白格`;
+    } else {
+      cntBadge.textContent = '无红字/空表';
+    }
     head.append(chkLbl, cntBadge);
 
     const chips = document.createElement('div');
@@ -2799,7 +2813,10 @@ async function renderPdfImportDialog() {
     if (pg.previewItems.length === 0) {
       const emptyTag = document.createElement('span');
       emptyTag.className = 'helper-text';
-      emptyTag.textContent = '未检测到红字；勾选可保留空白底表或调宽松灵敏度重试';
+      emptyTag.textContent =
+        (pg.emptyCellCount || 0) > 0
+          ? `未检测到红字；已识别 ${pg.emptyCellCount} 个可双击填写的表格空白单元格`
+          : '未检测到红字；勾选可保留底表或调宽松灵敏度重试';
       chips.appendChild(emptyTag);
     } else {
       for (const item of pg.previewItems) {
@@ -2821,7 +2838,7 @@ async function renderPdfImportDialog() {
     parsed.paperMatch.paperPreset === 'CUSTOM'
       ? `自定义 ${parsed.paperMatch.customWidthMm}×${parsed.paperMatch.customHeightMm}mm`
       : `${parsed.paperMatch.paperPreset}${parsed.paperMatch.landscape ? ' (横向)' : ''}`;
-  sumEl.textContent = `共 ${parsed.pageCount} 页（匹配纸型：${presetInfo}）· 拟导入 ${selectedPageCount} 页，提取 ${totalFields} 个红字手写框（其中 ${totalKvAuto} 个自动命中 KV 签字人）`;
+  sumEl.textContent = `共 ${parsed.pageCount} 页（匹配纸型：${presetInfo}）· 拟导入 ${selectedPageCount} 页，提取 ${totalFields} 个红字框${totalEmptyCells ? ` + ${totalEmptyCells} 个空白单元格` : ''}（${totalKvAuto} 个自动命中 KV 签字人）`;
   confirmBtn.disabled = selectedPageCount === 0;
 }
 
@@ -2836,16 +2853,20 @@ async function runPdfParse() {
     const sensitivity = $('pdf-red-sensitivity')?.value || 'normal';
     const eraseRedFromBg = Boolean($('pdf-erase-red-bg')?.checked ?? true);
     const allowOverflow = Boolean($('pdf-allow-overflow')?.checked ?? true);
+    const useTableCells = Boolean($('pdf-use-table-cells')?.checked ?? true);
+    const includeEmptyCells = Boolean($('pdf-include-empty-cells')?.checked ?? true);
     const defaultKvFontId = $('pdf-default-kv-select')?.value || 'auto';
     const parsed = await parsePdfFormDocument(activePdfImportSession.buffer, {
       sensitivity,
       eraseRedFromBg,
       allowOverflow,
+      useTableCells,
+      includeEmptyCells,
       defaultKvFontId,
       signerBindings: state.signerBindings || [],
       hasSignatureFn: (name) => fontEngine.hasSignature(name),
       onProgress: (cur, total) => {
-        if (sumEl) sumEl.textContent = `正在识别第 ${cur}/${total} 页红字与生成去红底图...`;
+        if (sumEl) sumEl.textContent = `正在识别第 ${cur}/${total} 页表格框线、红字与生成去红底图...`;
       },
     });
     activePdfImportSession.parsed = parsed;
@@ -4712,7 +4733,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && /^https?
 
 // ---- 面向 AI Agent 与自动化测试的结构化 API (window.MakeDieWrite & WebMCP) ----
 const MakeDieWriteApi = {
-  version: '20261215r17',
+  version: '20261215r18',
 
   getState() {
     const page = pages[activePageIndex];
@@ -4776,6 +4797,10 @@ const MakeDieWriteApi = {
       widthMm: b.widthMm,
       heightMm: b.heightMm,
       fontSizeMm: b.fontSizeMm,
+      align: b.align || 'left',
+      allowOverflow: Boolean(b.allowOverflow),
+      fromTableCell: Boolean(b.fromTableCell),
+      isEmptyCell: Boolean(b.isEmptyCell),
       locked: Boolean(b.locked),
       visible: b.visible !== false,
       ...(Array.isArray(b.signerKeys) ? { signerKeys: [...b.signerKeys] } : {}),

@@ -910,7 +910,10 @@ function typesetSingleTemplate({
       fontEngine,
     });
 
-    const topPadding = Math.max(0, (Math.min(lineHeight, el.heightMm) - fontSize) / 2);
+    const topPadding =
+      align === 'center' && el.allowOverflow && vLines.length === 1 && lineHeight >= el.heightMm
+        ? (el.heightMm - fontSize) / 2
+        : Math.max(0, (Math.min(lineHeight, el.heightMm) - fontSize) / 2);
     let pIdx = pageOffset;
     let page = ensurePage(pIdx);
     let lineTopY = el.yMm + offY + topPadding;
@@ -932,7 +935,10 @@ function typesetSingleTemplate({
 
       let cursorX = el.xMm + offX + (vLine.indentOffset || 0);
       if (align === 'center') {
-        cursorX = el.xMm + offX + Math.max(0, (el.widthMm - vLine.width) / 2) + (vLine.indentOffset || 0);
+        const centerOffset = el.allowOverflow
+          ? (el.widthMm - vLine.width) / 2
+          : Math.max(0, (el.widthMm - vLine.width) / 2);
+        cursorX = el.xMm + offX + centerOffset + (vLine.indentOffset || 0);
       } else if (align === 'right') {
         cursorX = el.xMm + offX + Math.max(0, el.widthMm - vLine.width) + (vLine.indentOffset || 0);
       }

@@ -911,12 +911,17 @@ export class CanvasPreview {
           }
         }
       } else {
-        ctx.strokeStyle = dashCol;
-        ctx.lineWidth = 1;
-        ctx.setLineDash([4, 3]);
+        const isEmptyCell = Boolean(box.isEmptyCell && !String(box.text || '').trim());
+        ctx.strokeStyle = isEmptyCell
+          ? isDark
+            ? 'rgba(148, 163, 184, 0.28)'
+            : 'rgba(100, 116, 139, 0.25)'
+          : dashCol;
+        ctx.lineWidth = isEmptyCell ? 0.8 : 1;
+        ctx.setLineDash(isEmptyCell ? [2.5, 2.5] : [4, 3]);
         ctx.strokeRect(bx, by, bw, bh);
         ctx.setLineDash([]);
-        if (boxes.length <= 30 && bw >= 46) {
+        if (!isEmptyCell && boxes.length <= 30 && bw >= 46) {
           ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(71, 85, 105, 0.72)';
           ctx.font = '10px sans-serif';
           const iconPrefix = isSig ? '✍️' : isMultiSig ? '👥' : isSvg ? '🖼️' : '';

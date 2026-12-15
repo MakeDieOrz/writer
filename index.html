@@ -37,7 +37,7 @@
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EM%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261215r17" />
+  <link rel="stylesheet" href="./css/style.css?v=20261215r18" />
 </head>
 <body data-mobile-view="canvas" data-left-drawer="closed">
   <a href="#canvas-stage" class="skip-link visually-hidden" data-i18n="a11y.skipToCanvas">跳到画布工作区</a>
@@ -1618,6 +1618,14 @@
             <span>允许手写稍微超出单元格（不截断尾行，更自然）</span>
           </label>
           <label class="checkbox-inline">
+            <input id="pdf-use-table-cells" type="checkbox" checked />
+            <span>按 PDF 表格框线对齐（每个单元格一个文本框）</span>
+          </label>
+          <label class="checkbox-inline">
+            <input id="pdf-include-empty-cells" type="checkbox" checked />
+            <span>空白单元格也生成可填文本框（双击填字，空框不落笔）</span>
+          </label>
+          <label class="checkbox-inline">
             <input id="pdf-skip-empty-pages" type="checkbox" />
             <span>跳过未检测到红字的页面</span>
           </label>
@@ -1659,34 +1667,34 @@
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261215r17",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261215r17",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261215r17",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261215r17",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261215r17",
-      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261215r17",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261215r17",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261215r17",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261215r17",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261215r17",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261215r17",
-      "./js/layout/pdf-form-import.js": "./js/layout/pdf-form-import.js?v=20261215r17",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261215r17",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261215r17",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261215r17",
-      "./js/transport/bluetooth.js": "./js/transport/bluetooth.js?v=20261215r17",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261215r17",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261215r17",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261215r17",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261215r17",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261215r17",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261215r17",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261215r17",
-      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261215r17",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261215r17"
+      "./js/app.js": "./js/app.js?v=20261215r18",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261215r18",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261215r18",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261215r18",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261215r18",
+      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261215r18",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261215r18",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261215r18",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261215r18",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261215r18",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261215r18",
+      "./js/layout/pdf-form-import.js": "./js/layout/pdf-form-import.js?v=20261215r18",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261215r18",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261215r18",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261215r18",
+      "./js/transport/bluetooth.js": "./js/transport/bluetooth.js?v=20261215r18",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261215r18",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261215r18",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261215r18",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261215r18",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261215r18",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261215r18",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261215r18",
+      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261215r18",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261215r18"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261215r17"></script>
+  <script type="module" src="./js/app.js?v=20261215r18"></script>
 </body>
 </html>

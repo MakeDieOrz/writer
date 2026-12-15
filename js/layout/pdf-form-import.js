@@ -258,11 +258,12 @@ function decodeGlyphText(glyph) {
 }
 
 /**
- * 遍历 PDF 页面 OperatorList，精确同步 PDF 图形/文本矩阵状态机并提取全部红色文字片段（mm）。
+ * 遍历 PDF 页面 OperatorList，精确同步 PDF 图形/文本矩阵状态机，同时提取红色手写候选文本与非红印刷文本（mm）。
  */
-export function extractRedGlyphRunsFromOperatorList(opList, viewportMm, commonObjs, OPS, sensitivity = 'normal') {
-  const runs = [];
-  if (!opList || !Array.isArray(opList.fnArray)) return runs;
+export function extractTextRunsFromOperatorList(opList, viewportMm, commonObjs, OPS, sensitivity = 'normal') {
+  const redRuns = [];
+  const otherRuns = [];
+  if (!opList || !Array.isArray(opList.fnArray)) return { redRuns, otherRuns };
 
   const vpMatrix = viewportMm?.transform || [1, 0, 0, 1, 0, 0];
   const stack = [];
@@ -286,10 +287,9 @@ export function extractRedGlyphRunsFromOperatorList(opList, viewportMm, commonOb
     if (rgb) st[targetKey] = rgb;
   };
 
-  const emitRunSegment = (text, startS, endS, colorRgb) => {
+  const emitRunSegment = (text, startS, endS, colorRgb, isRed) => {
     const clean = text.replace(/\u0000/g, '');
     if (!clean || !clean.trim()) return;
-    if (!isRedColorRgb(colorRgb[0], colorRgb[1], colorRgb[2], sensitivity)) return;
 
     const h = st.textHScale * st.fontDirection;
     const isVert = Boolean(st.fontObj?.vertical);
@@ -316,7 +316,7 @@ export function extractRedGlyphRunsFromOperatorList(opList, viewportMm, commonOb
     const baselineYMm = isVert ? Math.min(sy, ey) + fontSizeMm * 0.85 : (sy + ey) / 2;
     const widthMm = Math.max(fontSizeMm * 0.45, rightMm - leftMm);
 
-    runs.push({
+    const item = {
       text: clean,
       xMm: leftMm,
       rightMm: leftMm + widthMm,
@@ -326,14 +326,17 @@ export function extractRedGlyphRunsFromOperatorList(opList, viewportMm, commonOb
       bottomMm: baselineYMm + fontSizeMm * 0.2,
       fontSizeMm,
       rgb: [...colorRgb],
-    });
+    };
+    if (isRed) redRuns.push(item);
+    else otherRuns.push(item);
   };
 
   const processShowText = (glyphs) => {
     if (!Array.isArray(glyphs) || st.fontSize === 0) return;
     const hidden = st.textRenderingMode === 3;
+    if (hidden) return;
     const activeRgb = st.textRenderingMode === 1 ? st.strokeRgb : st.fillRgb;
-    const isRed = !hidden && isRedColorRgb(activeRgb[0], activeRgb[1], activeRgb[2], sensitivity);
+    const isRed = isRedColorRgb(activeRgb[0], activeRgb[1], activeRgb[2], sensitivity);
 
     const isVert = Boolean(st.fontObj?.vertical);
     const u = isVert ? 1 : -1;
@@ -349,8 +352,8 @@ export function extractRedGlyphRunsFromOperatorList(opList, viewportMm, commonOb
     let bufEndS = 0;
 
     const flushBuf = () => {
-      if (isRed && buf && bufStartS !== null) {
-        emitRunSegment(buf, bufStartS, bufEndS, activeRgb);
+      if (buf && bufStartS !== null) {
+        emitRunSegment(buf, bufStartS, bufEndS, activeRgb, isRed);
       }
       buf = '';
       bufStartS = null;
@@ -381,7 +384,7 @@ export function extractRedGlyphRunsFromOperatorList(opList, viewportMm, commonOb
       const d = (item.isSpace ? st.wordSpacing : 0) + st.charSpacing;
       const stepS = isVert ? advWidth * g - d * l : advWidth * g + d * l;
 
-      if (isRed && ch) {
+      if (ch) {
         if (bufStartS === null) bufStartS = S;
         buf += ch;
         bufEndS = S + Math.max(0, stepS);
@@ -499,7 +502,387 @@ export function extractRedGlyphRunsFromOperatorList(opList, viewportMm, commonOb
     }
   }
 
-  return runs;
+  return { redRuns, otherRuns };
+}
+
+export function extractRedGlyphRunsFromOperatorList(opList, viewportMm, commonObjs, OPS, sensitivity = 'normal') {
+  return extractTextRunsFromOperatorList(opList, viewportMm, commonObjs, OPS, sensitivity).redRuns;
+}
+
+function merge1DIntervals(intervals, maxGap = 0.8) {
+  if (!intervals || intervals.length === 0) return [];
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  const out = [[sorted[0][0], sorted[0][1]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const last = out[out.length - 1];
+    if (cur[0] <= last[1] + maxGap) {
+      last[1] = Math.max(last[1], cur[1]);
+    } else {
+      out.push([cur[0], cur[1]]);
+    }
+  }
+  return out;
+}
+
+function clusterAxisLines(segs, coordKey, startKey, endKey, coordTol = 0.6) {
+  if (!segs || segs.length === 0) return [];
+  const sorted = [...segs].sort((a, b) => a[coordKey] - b[coordKey]);
+  const groups = [];
+  for (const seg of sorted) {
+    const last = groups[groups.length - 1];
+    if (last && Math.abs(seg[coordKey] - last.coord) <= coordTol) {
+      last.sum += seg[coordKey];
+      last.cnt++;
+      last.coord = last.sum / last.cnt;
+      last.intervals.push([Math.min(seg[startKey], seg[endKey]), Math.max(seg[startKey], seg[endKey])]);
+    } else {
+      groups.push({
+        coord: seg[coordKey],
+        sum: seg[coordKey],
+        cnt: 1,
+        intervals: [[Math.min(seg[startKey], seg[endKey]), Math.max(seg[startKey], seg[endKey])]],
+      });
+    }
+  }
+  return groups.map((g) => ({
+    coord: g.coord,
+    intervals: merge1DIntervals(g.intervals, 0.8),
+  }));
+}
+
+function intervalCovers(intervals, a, b, endPad = 0.45, ratio = 0.68) {
+  const len = b - a;
+  if (len <= 0) return false;
+  let covered = 0;
+  for (const [s, e] of intervals) {
+    const lo = Math.max(a, s - endPad);
+    const hi = Math.min(b, e + endPad);
+    if (hi > lo) covered += hi - lo;
+  }
+  return covered >= len * ratio;
+}
+
+/**
+ * 由横/竖线段集合重建闭合表格单元格（自动还原 colspan/rowspan 合并单元格，过滤页边距与空白外区）。
+ */
+export function reconstructTableCellsFromSegments(hSegs, vSegs, { pageWidthMm = 210, pageHeightMm = 297 } = {}) {
+  const hLines = clusterAxisLines(hSegs, 'y', 'x0', 'x1', 0.6);
+  const vLines = clusterAxisLines(vSegs, 'x', 'y0', 'y1', 0.6);
+  if (hLines.length < 2 || vLines.length < 2) return [];
+
+  const rows = hLines.length - 1;
+  const cols = vLines.length - 1;
+
+  const hasHWall = (rLine, cSlot) =>
+    intervalCovers(hLines[rLine].intervals, vLines[cSlot].coord, vLines[cSlot + 1].coord);
+  const hasVWall = (cLine, rSlot) =>
+    intervalCovers(vLines[cLine].intervals, hLines[rSlot].coord, hLines[rSlot + 1].coord);
+
+  const visited = Array.from({ length: rows }, () => new Uint8Array(cols));
+  const cells = [];
+
+  for (let r0 = 0; r0 < rows; r0++) {
+    for (let c0 = 0; c0 < cols; c0++) {
+      if (visited[r0][c0]) continue;
+      visited[r0][c0] = 1;
+      const queue = [[r0, c0]];
+      let minR = r0;
+      let maxR = r0;
+      let minC = c0;
+      let maxC = c0;
+      let touchesOutside = false;
+
+      while (queue.length > 0) {
+        const [r, c] = queue.pop();
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+
+        // Top neighbor
+        if (!hasHWall(r, c)) {
+          if (r === 0) touchesOutside = true;
+          else if (!visited[r - 1][c]) {
+            visited[r - 1][c] = 1;
+            queue.push([r - 1, c]);
+          }
+        }
+        // Bottom neighbor
+        if (!hasHWall(r + 1, c)) {
+          if (r === rows - 1) touchesOutside = true;
+          else if (!visited[r + 1][c]) {
+            visited[r + 1][c] = 1;
+            queue.push([r + 1, c]);
+          }
+        }
+        // Left neighbor
+        if (!hasVWall(c, r)) {
+          if (c === 0) touchesOutside = true;
+          else if (!visited[r][c - 1]) {
+            visited[r][c - 1] = 1;
+            queue.push([r, c - 1]);
+          }
+        }
+        // Right neighbor
+        if (!hasVWall(c + 1, r)) {
+          if (c === cols - 1) touchesOutside = true;
+          else if (!visited[r][c + 1]) {
+            visited[r][c + 1] = 1;
+            queue.push([r, c + 1]);
+          }
+        }
+      }
+
+      if (touchesOutside) continue;
+      const xMm = vLines[minC].coord;
+      const yMm = hLines[minR].coord;
+      const widthMm = vLines[maxC + 1].coord - xMm;
+      const heightMm = hLines[maxR + 1].coord - yMm;
+      if (widthMm < 3.0 || heightMm < 2.5) continue;
+      if (widthMm > pageWidthMm * 0.96 && heightMm > pageHeightMm * 0.96) continue;
+
+      cells.push({
+        xMm,
+        yMm,
+        widthMm,
+        heightMm,
+        row: minR,
+        col: minC,
+      });
+    }
+  }
+
+  cells.sort((a, b) => (Math.abs(a.yMm - b.yMm) <= 1.2 ? a.xMm - b.xMm : a.yMm - b.yMm));
+  return cells;
+}
+
+/**
+ * 从 PDF OperatorList 中解析矢量表格横竖框线（含细矩形填充边框及普通描边线段），并重建全部闭合单元格（mm）。
+ */
+export function extractTableCellsFromOperatorList(opList, viewportMm, OPS, pageWidthMm = 210, pageHeightMm = 297) {
+  if (!opList || !Array.isArray(opList.fnArray)) return [];
+  const vpMatrix = viewportMm?.transform || [1, 0, 0, 1, 0, 0];
+  const stack = [];
+  let st = defaultGraphicsState();
+  const hSegs = [];
+  const vSegs = [];
+  let subpaths = [];
+  let curSub = null;
+  let curX = 0;
+  let curY = 0;
+
+  const isVisibleColor = (rgb) => {
+    if (!rgb) return true;
+    const lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    return lum < 215;
+  };
+
+  const applyColorArgList = (targetKey, opName, args) => {
+    let rgb = null;
+    if (opName === OPS.setFillRGBColor || opName === OPS.setStrokeRGBColor) {
+      rgb = parsePdfColorToRgb('rgb', args);
+    } else if (opName === OPS.setFillGray || opName === OPS.setStrokeGray) {
+      rgb = parsePdfColorToRgb('gray', args);
+    } else if (opName === OPS.setFillCMYKColor || opName === OPS.setStrokeCMYKColor) {
+      rgb = parsePdfColorToRgb('cmyk', args);
+    } else if (args && args.length >= 4) {
+      rgb = parsePdfColorToRgb('cmyk', args);
+    } else if (args && (args.length === 3 || typeof args[0] === 'string')) {
+      rgb = parsePdfColorToRgb('rgb', args);
+    } else if (args && args.length === 1) {
+      rgb = parsePdfColorToRgb('gray', args);
+    }
+    if (rgb) st[targetKey] = rgb;
+  };
+
+  const pushSubOp = (subOp, coordArr, ptrObj) => {
+    if (subOp === OPS.moveTo) {
+      const x = Number(coordArr[ptrObj.p++] || 0);
+      const y = Number(coordArr[ptrObj.p++] || 0);
+      curX = x;
+      curY = y;
+      curSub = { pts: [[x, y]], closed: false, isRect: false };
+      subpaths.push(curSub);
+    } else if (subOp === OPS.lineTo) {
+      const x = Number(coordArr[ptrObj.p++] || 0);
+      const y = Number(coordArr[ptrObj.p++] || 0);
+      if (!curSub) {
+        curSub = { pts: [[curX, curY]], closed: false, isRect: false };
+        subpaths.push(curSub);
+      }
+      curSub.pts.push([x, y]);
+      curX = x;
+      curY = y;
+    } else if (subOp === OPS.rectangle) {
+      const x = Number(coordArr[ptrObj.p++] || 0);
+      const y = Number(coordArr[ptrObj.p++] || 0);
+      const w = Number(coordArr[ptrObj.p++] || 0);
+      const h = Number(coordArr[ptrObj.p++] || 0);
+      subpaths.push({
+        pts: [
+          [x, y],
+          [x + w, y],
+          [x + w, y + h],
+          [x, y + h],
+        ],
+        closed: true,
+        isRect: true,
+      });
+      curSub = null;
+      curX = x;
+      curY = y;
+    } else if (subOp === OPS.closePath) {
+      if (curSub) curSub.closed = true;
+    } else if (subOp === OPS.curveTo) {
+      ptrObj.p += 4;
+      curX = Number(coordArr[ptrObj.p++] || 0);
+      curY = Number(coordArr[ptrObj.p++] || 0);
+      curSub = null;
+    } else if (subOp === OPS.curveTo2 || subOp === OPS.curveTo3) {
+      ptrObj.p += 2;
+      curX = Number(coordArr[ptrObj.p++] || 0);
+      curY = Number(coordArr[ptrObj.p++] || 0);
+      curSub = null;
+    }
+  };
+
+  const emitEdgeMm = (x0, y0, x1, y1) => {
+    const dx = Math.abs(x1 - x0);
+    const dy = Math.abs(y1 - y0);
+    if (dy <= 0.35 && dx >= 3.0) {
+      hSegs.push({ y: (y0 + y1) / 2, x0: Math.min(x0, x1), x1: Math.max(x0, x1) });
+    } else if (dx <= 0.35 && dy >= 3.0) {
+      vSegs.push({ x: (x0 + x1) / 2, y0: Math.min(y0, y1), y1: Math.max(y0, y1) });
+    }
+  };
+
+  const flushPaint = ({ doFill = false, doStroke = false, forceClose = false } = {}) => {
+    if (subpaths.length === 0) return;
+    const M = mulMatrix(vpMatrix, st.ctm);
+    const fillVis = doFill && isVisibleColor(st.fillRgb);
+    const strokeVis = doStroke && isVisibleColor(st.strokeRgb);
+
+    if (fillVis || strokeVis) {
+      for (const sp of subpaths) {
+        if (!sp.pts || sp.pts.length < 2) continue;
+        const tPts = sp.pts.map(([x, y]) => applyMatrix(M, x, y));
+
+        if (fillVis && (sp.closed || tPts.length >= 4)) {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const [px, py] of tPts) {
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+          }
+          const w = maxX - minX;
+          const h = maxY - minY;
+          if (w <= 2.2 && h >= 3.0) {
+            vSegs.push({ x: (minX + maxX) / 2, y0: minY, y1: maxY });
+          } else if (h <= 2.2 && w >= 3.0) {
+            hSegs.push({ y: (minY + maxY) / 2, x0: minX, x1: maxX });
+          }
+        }
+
+        if (strokeVis) {
+          for (let j = 0; j < tPts.length - 1; j++) {
+            emitEdgeMm(tPts[j][0], tPts[j][1], tPts[j + 1][0], tPts[j + 1][1]);
+          }
+          if ((sp.closed || forceClose) && tPts.length >= 3) {
+            emitEdgeMm(
+              tPts[tPts.length - 1][0],
+              tPts[tPts.length - 1][1],
+              tPts[0][0],
+              tPts[0][1]
+            );
+          }
+        }
+      }
+    }
+
+    subpaths = [];
+    curSub = null;
+  };
+
+  const fns = opList.fnArray;
+  const argsArr = opList.argsArray || [];
+
+  for (let i = 0; i < fns.length; i++) {
+    const fn = fns[i];
+    const args = argsArr[i] || [];
+
+    if (fn === OPS.save) {
+      stack.push(cloneGraphicsState(st));
+    } else if (fn === OPS.restore) {
+      if (stack.length > 0) st = stack.pop();
+    } else if (fn === OPS.transform) {
+      if (args.length >= 6) st.ctm = mulMatrix(st.ctm, args.slice(0, 6));
+    } else if (fn === OPS.paintFormXObjectBegin) {
+      stack.push(cloneGraphicsState(st));
+      if (Array.isArray(args[0]) && args[0].length >= 6) {
+        st.ctm = mulMatrix(st.ctm, args[0].slice(0, 6));
+      }
+    } else if (fn === OPS.paintFormXObjectEnd) {
+      if (stack.length > 0) st = stack.pop();
+    } else if (
+      fn === OPS.setFillRGBColor ||
+      fn === OPS.setFillGray ||
+      fn === OPS.setFillCMYKColor ||
+      fn === OPS.setFillColor ||
+      fn === OPS.setFillColorN
+    ) {
+      applyColorArgList('fillRgb', fn, args);
+    } else if (
+      fn === OPS.setStrokeRGBColor ||
+      fn === OPS.setStrokeGray ||
+      fn === OPS.setStrokeCMYKColor ||
+      (OPS.setStrokeColor !== undefined && fn === OPS.setStrokeColor) ||
+      (OPS.setStrokeColorN !== undefined && fn === OPS.setStrokeColorN)
+    ) {
+      applyColorArgList('strokeRgb', fn, args);
+    } else if (OPS.constructPath !== undefined && fn === OPS.constructPath) {
+      const subOps = args[0] || [];
+      const coords = args[1] || [];
+      const ptr = { p: 0 };
+      for (let k = 0; k < subOps.length; k++) {
+        pushSubOp(subOps[k] | 0, coords, ptr);
+      }
+    } else if (
+      fn === OPS.moveTo ||
+      fn === OPS.lineTo ||
+      fn === OPS.rectangle ||
+      fn === OPS.closePath ||
+      fn === OPS.curveTo ||
+      fn === OPS.curveTo2 ||
+      fn === OPS.curveTo3
+    ) {
+      pushSubOp(fn, args, { p: 0 });
+    } else if (fn === OPS.fill || fn === OPS.eoFill) {
+      flushPaint({ doFill: true });
+    } else if (fn === OPS.stroke || fn === OPS.closeStroke) {
+      flushPaint({ doStroke: true, forceClose: fn === OPS.closeStroke });
+    } else if (
+      fn === OPS.fillStroke ||
+      fn === OPS.eoFillStroke ||
+      fn === OPS.closeFillStroke ||
+      fn === OPS.closeEOFillStroke
+    ) {
+      flushPaint({
+        doFill: true,
+        doStroke: true,
+        forceClose: fn === OPS.closeFillStroke || fn === OPS.closeEOFillStroke,
+      });
+    } else if (fn === OPS.endPath) {
+      subpaths = [];
+      curSub = null;
+    }
+  }
+
+  return reconstructTableCellsFromSegments(hSegs, vSegs, { pageWidthMm, pageHeightMm });
 }
 
 function isLatinOrDigit(ch) {
@@ -694,6 +1077,299 @@ export function clusterRedGlyphRunsToBoxes(runs, options = {}) {
   });
 }
 
+function groupRunsIntoCellLines(runs) {
+  const sorted = [...runs]
+    .filter((r) => r && typeof r.text === 'string' && r.text.trim())
+    .sort((a, b) => {
+      const yTol = Math.min(a.fontSizeMm || 5, b.fontSizeMm || 5) * 0.35;
+      if (Math.abs(a.baselineYMm - b.baselineYMm) <= yTol) {
+        return a.xMm - b.xMm;
+      }
+      return a.baselineYMm - b.baselineYMm;
+    });
+
+  const lines = [];
+  for (const run of sorted) {
+    const prevLine = lines[lines.length - 1];
+    if (prevLine) {
+      const maxFs = Math.max(prevLine.fontSizeMm, run.fontSizeMm);
+      const minFs = Math.min(prevLine.fontSizeMm, run.fontSizeMm);
+      const avgFs = (prevLine.fontSizeMm + run.fontSizeMm) / 2;
+      const sameBaseline = Math.abs(run.baselineYMm - prevLine.baselineYMm) <= maxFs * 0.45;
+      const sameFontScale = maxFs / Math.max(0.5, minFs) <= 1.45;
+      if (sameBaseline && sameFontScale) {
+        const gap = run.xMm - prevLine.rightMm;
+        const lastChar = prevLine.text.slice(-1);
+        const nextChar = run.text.slice(0, 1);
+        const needSpace =
+          gap > avgFs * 0.28 &&
+          isLatinOrDigit(lastChar) &&
+          isLatinOrDigit(nextChar) &&
+          !prevLine.text.endsWith(' ') &&
+          !run.text.startsWith(' ');
+        prevLine.text += (needSpace ? ' ' : '') + run.text;
+        prevLine.rightMm = Math.max(prevLine.rightMm, run.rightMm);
+        prevLine.topMm = Math.min(prevLine.topMm, run.topMm);
+        prevLine.bottomMm = Math.max(prevLine.bottomMm, run.bottomMm);
+        prevLine.fontSizeMm =
+          (prevLine.fontSizeMm * prevLine.runs.length + run.fontSizeMm) / (prevLine.runs.length + 1);
+        prevLine.baselineYMm =
+          (prevLine.baselineYMm * prevLine.runs.length + run.baselineYMm) / (prevLine.runs.length + 1);
+        prevLine.runs.push(run);
+        continue;
+      }
+    }
+    lines.push({
+      text: run.text.trimStart(),
+      xMm: run.xMm,
+      rightMm: run.rightMm,
+      baselineYMm: run.baselineYMm,
+      topMm: run.topMm,
+      bottomMm: run.bottomMm,
+      fontSizeMm: run.fontSizeMm,
+      runs: [run],
+    });
+  }
+  return lines;
+}
+
+/**
+ * 将提取出的闭合表格单元格与红/黑文字绑定：
+ * - 纯红字单元格：严格按单元格矩形生成 1 个文本框，并自动判断居中/左右对齐；
+ * - 混合黑+红字单元格：保留红字原位置，避免覆盖黑色表头（如 “460 天 小时”）；
+ * - 纯空白单元格：生成 1 个空白可填文本框（双击填字，未填不落笔）；
+ * - 表外红字：回落聚类提取。
+ */
+export function buildCellMappedFormBoxes({
+  cells = [],
+  redRuns = [],
+  otherRuns = [],
+  pageNumber = 1,
+  pageWidthMm = 210,
+  pageHeightMm = 297,
+  signerBindings = [],
+  hasSignatureFn = null,
+  defaultKvFontId = 'auto',
+  allowOverflow = true,
+  includeEmptyCells = true,
+  hasHorizontalDivider = null,
+  hasVerticalDivider = null,
+} = {}) {
+  if (!Array.isArray(cells) || cells.length === 0) {
+    return clusterRedGlyphRunsToBoxes(redRuns, {
+      pageNumber,
+      pageWidthMm,
+      pageHeightMm,
+      signerBindings,
+      hasSignatureFn,
+      hasHorizontalDivider,
+      hasVerticalDivider,
+      defaultKvFontId,
+      allowOverflow,
+    });
+  }
+
+  const findEnclosingCellIndex = (run) => {
+    const cx = (Number(run.xMm) + Number(run.rightMm)) / 2;
+    const cy = (Number(run.topMm) + Number(run.bottomMm)) / 2;
+    let bestIdx = -1;
+    let bestArea = Infinity;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      if (
+        cx >= c.xMm - 0.4 &&
+        cx <= c.xMm + c.widthMm + 0.4 &&
+        cy >= c.yMm - 0.4 &&
+        cy <= c.yMm + c.heightMm + 0.4
+      ) {
+        const area = c.widthMm * c.heightMm;
+        if (area < bestArea) {
+          bestArea = area;
+          bestIdx = i;
+        }
+      }
+    }
+    return bestIdx;
+  };
+
+  const cellRed = Array.from({ length: cells.length }, () => []);
+  const cellHasBlack = new Uint8Array(cells.length);
+  const outsideRed = [];
+
+  for (const r of redRuns) {
+    if (!r || !r.text?.trim()) continue;
+    const idx = findEnclosingCellIndex(r);
+    if (idx >= 0) cellRed[idx].push(r);
+    else outsideRed.push(r);
+  }
+  for (const b of otherRuns) {
+    if (!b || !b.text?.trim()) continue;
+    const idx = findEnclosingCellIndex(b);
+    if (idx >= 0) cellHasBlack[idx] = 1;
+  }
+
+  const signerKeys = new Set(signerBindings.map((b) => String(b?.key || '').trim()).filter(Boolean));
+  const stamp = Date.now().toString(36).slice(-4);
+  const boxes = [];
+  let redSeq = 0;
+  let emptySeq = 0;
+
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    const rList = cellRed[i];
+    const hasBlack = Boolean(cellHasBlack[i]);
+
+    if (rList.length > 0 && hasBlack) {
+      // 同格既有黑色文字又有红色填空，按红字精确位置保留而不覆盖黑色印刷字
+      const subBoxes = clusterRedGlyphRunsToBoxes(rList, {
+        pageNumber,
+        pageWidthMm,
+        pageHeightMm,
+        signerBindings,
+        hasSignatureFn,
+        hasHorizontalDivider,
+        hasVerticalDivider,
+        defaultKvFontId,
+        allowOverflow,
+      });
+      for (const sb of subBoxes) {
+        redSeq++;
+        sb.id = `pdf_${stamp}_p${pageNumber}_c${i}_${redSeq}`;
+        sb.name = `红字 #${redSeq} · ${sb.text.replace(/\s+/g, ' ').slice(0, 10)}`;
+        sb.fromTableCell = true;
+        boxes.push(sb);
+      }
+      continue;
+    }
+
+    if (rList.length > 0 && !hasBlack) {
+      redSeq++;
+      const lines = groupRunsIntoCellLines(rList);
+      const trimmed = lines.map((l) => l.text.trim()).filter(Boolean).join('\n');
+      if (!trimmed) continue;
+
+      const avgFs = lines.reduce((s, l) => s + l.fontSizeMm, 0) / lines.length;
+      const fontSizeMm = round1(clamp(avgFs, 2.5, 28));
+      const minRedX = Math.min(...lines.map((l) => l.xMm));
+      const maxRedRight = Math.max(...lines.map((l) => l.rightMm));
+      const redCenterX = (minRedX + maxRedRight) / 2;
+      const cellCenterX = c.xMm + c.widthMm / 2;
+
+      let align = 'left';
+      if (lines.length === 1) {
+        if (Math.abs(redCenterX - cellCenterX) <= Math.max(c.widthMm * 0.22, 1.2)) {
+          align = 'center';
+        } else if (
+          c.xMm + c.widthMm - maxRedRight <= c.widthMm * 0.2 &&
+          minRedX - c.xMm > c.widthMm * 0.22
+        ) {
+          align = 'right';
+        }
+      }
+
+      let lineHeightMm;
+      if (lines.length >= 2) {
+        const avgDy = (lines[lines.length - 1].baselineYMm - lines[0].baselineYMm) / (lines.length - 1);
+        lineHeightMm = round1(Math.max(fontSizeMm * 1.05, avgDy));
+      } else {
+        const firstLine = lines[0];
+        const redCenterY = firstLine.baselineYMm - fontSizeMm * 0.34;
+        const cellCenterY = c.yMm + c.heightMm / 2;
+        if (Math.abs(redCenterY - cellCenterY) <= Math.max(c.heightMm * 0.28, 1.5)) {
+          lineHeightMm = round1(Math.max(fontSizeMm * 1.08, c.heightMm));
+        } else {
+          lineHeightMm = round1(fontSizeMm * 1.3);
+        }
+      }
+
+      const isSingleLine = lines.length === 1;
+      const singleTrim = isSingleLine ? trimmed.trim() : '';
+      const kvAutoMatched =
+        isSingleLine &&
+        singleTrim &&
+        (signerKeys.has(singleTrim) || Boolean(hasSignatureFn && hasSignatureFn(singleTrim)));
+
+      boxes.push({
+        id: `pdf_${stamp}_p${pageNumber}_cell${i}`,
+        kind: kvAutoMatched ? 'signature' : 'text',
+        name: `格 #${redSeq} · ${trimmed.replace(/\s+/g, ' ').slice(0, 10)}`,
+        text: trimmed,
+        xMm: round1(c.xMm),
+        yMm: round1(c.yMm),
+        widthMm: round1(c.widthMm),
+        heightMm: round1(c.heightMm),
+        fontSizeMm,
+        charSpacingMm: round2(Math.max(0, fontSizeMm * 0.05)),
+        lineHeightMm,
+        align,
+        wrap: lines.length >= 2,
+        firstLineIndent: false,
+        autoPaginate: false,
+        allowOverflow,
+        fontId: kvAutoMatched ? 'auto' : defaultKvFontId || 'auto',
+        visible: true,
+        locked: false,
+        pdfAutoMatchedKv: kvAutoMatched ? singleTrim : null,
+        fromTableCell: true,
+      });
+      continue;
+    }
+
+    if (includeEmptyCells && !hasBlack && c.widthMm >= 4.5 && c.heightMm >= 3.5) {
+      emptySeq++;
+      const fs = round1(clamp(c.heightMm * 0.58, 3.4, 6.2));
+      const tallCell = c.heightMm > 12;
+      boxes.push({
+        id: `pdf_${stamp}_p${pageNumber}_empty${i}`,
+        kind: 'text',
+        name: `空白格 #${emptySeq}`,
+        text: '',
+        xMm: round1(c.xMm),
+        yMm: round1(c.yMm),
+        widthMm: round1(c.widthMm),
+        heightMm: round1(c.heightMm),
+        fontSizeMm: fs,
+        charSpacingMm: round2(Math.max(0, fs * 0.05)),
+        lineHeightMm: tallCell ? round1(fs * 1.35) : round1(c.heightMm),
+        align: tallCell ? 'left' : 'center',
+        wrap: tallCell,
+        firstLineIndent: false,
+        autoPaginate: false,
+        allowOverflow,
+        fontId: defaultKvFontId || 'auto',
+        visible: true,
+        locked: false,
+        pdfAutoMatchedKv: null,
+        fromTableCell: true,
+        isEmptyCell: true,
+      });
+    }
+  }
+
+  if (outsideRed.length > 0) {
+    const outBoxes = clusterRedGlyphRunsToBoxes(outsideRed, {
+      pageNumber,
+      pageWidthMm,
+      pageHeightMm,
+      signerBindings,
+      hasSignatureFn,
+      hasHorizontalDivider,
+      hasVerticalDivider,
+      defaultKvFontId,
+      allowOverflow,
+    });
+    for (const ob of outBoxes) {
+      redSeq++;
+      ob.id = `pdf_${stamp}_p${pageNumber}_out${redSeq}`;
+      ob.name = `红字 #${redSeq} · ${ob.text.replace(/\s+/g, ' ').slice(0, 10)}`;
+      boxes.push(ob);
+    }
+  }
+
+  boxes.sort((a, b) => (Math.abs(a.yMm - b.yMm) <= 1.2 ? a.xMm - b.xMm : a.yMm - b.yMm));
+  return boxes;
+}
+
 function makeDividerCheckers(imageData, pxPerMmX, pxPerMmY) {
   if (!imageData) {
     return { hasHorizontalDivider: null, hasVerticalDivider: null };
@@ -840,6 +1516,8 @@ export async function parsePdfFormDocument(arrayBuffer, options = {}) {
     sensitivity = 'normal',
     eraseRedFromBg = true,
     allowOverflow = true,
+    useTableCells = true,
+    includeEmptyCells = true,
     signerBindings = [],
     hasSignatureFn = null,
     defaultKvFontId = 'auto',
@@ -882,28 +1560,48 @@ export async function parsePdfFormDocument(arrayBuffer, options = {}) {
     const pxPerMmX = canvas.width / Math.max(1, widthMm);
     const pxPerMmY = canvas.height / Math.max(1, heightMm);
 
-    const redRuns = extractRedGlyphRunsFromOperatorList(
+    const { redRuns, otherRuns } = extractTextRunsFromOperatorList(
       opList,
       viewportMm,
       page.commonObjs,
       pdfjsLib.OPS,
       sensitivity
     );
+    const tableCells = useTableCells
+      ? extractTableCellsFromOperatorList(opList, viewportMm, pdfjsLib.OPS, widthMm, heightMm)
+      : [];
 
     const imgData = redRuns.length > 0 ? ctx.getImageData(0, 0, canvas.width, canvas.height) : null;
     const { hasHorizontalDivider, hasVerticalDivider } = makeDividerCheckers(imgData, pxPerMmX, pxPerMmY);
 
-    const elements = clusterRedGlyphRunsToBoxes(redRuns, {
-      pageNumber: pNum,
-      pageWidthMm: widthMm,
-      pageHeightMm: heightMm,
-      signerBindings,
-      hasSignatureFn,
-      hasHorizontalDivider,
-      hasVerticalDivider,
-      defaultKvFontId,
-      allowOverflow,
-    });
+    const elements =
+      tableCells.length > 0
+        ? buildCellMappedFormBoxes({
+            cells: tableCells,
+            redRuns,
+            otherRuns,
+            pageNumber: pNum,
+            pageWidthMm: widthMm,
+            pageHeightMm: heightMm,
+            signerBindings,
+            hasSignatureFn,
+            defaultKvFontId,
+            allowOverflow,
+            includeEmptyCells,
+            hasHorizontalDivider,
+            hasVerticalDivider,
+          })
+        : clusterRedGlyphRunsToBoxes(redRuns, {
+            pageNumber: pNum,
+            pageWidthMm: widthMm,
+            pageHeightMm: heightMm,
+            signerBindings,
+            hasSignatureFn,
+            hasHorizontalDivider,
+            hasVerticalDivider,
+            defaultKvFontId,
+            allowOverflow,
+          });
 
     if (eraseRedFromBg && redRuns.length > 0) {
       const rectsPx = redRuns.map((run) => ({
@@ -927,20 +1625,26 @@ export async function parsePdfFormDocument(arrayBuffer, options = {}) {
     tctx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
     const thumbDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.78);
 
+    const redFieldCount = elements.filter((el) => !el.isEmptyCell).length;
+    const emptyCellCount = elements.filter((el) => Boolean(el.isEmptyCell)).length;
     const kvMatchedCount = elements.filter((el) => Boolean(el.pdfAutoMatchedKv)).length;
     parsedPages.push({
       pageNumber: pNum,
       widthMm,
       heightMm,
       elements,
-      redFieldCount: elements.length,
+      tableCellCount: tableCells.length,
+      redFieldCount,
+      emptyCellCount,
       kvMatchedCount,
       bgDataUrl,
       thumbDataUrl,
-      previewItems: elements.map((el) => ({
-        text: el.text,
-        autoKv: el.pdfAutoMatchedKv || null,
-      })),
+      previewItems: elements
+        .filter((el) => !el.isEmptyCell)
+        .map((el) => ({
+          text: el.text,
+          autoKv: el.pdfAutoMatchedKv || null,
+        })),
     });
 
     try {
