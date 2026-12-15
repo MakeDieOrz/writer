@@ -1,3 +1,5 @@
+import { mapMachineToPage, resolveEffectiveLandscapeRotation } from '../grbl/gcode.js';
+
 /**
  * 高分屏交互式画布预览器。
  * 支持：
@@ -584,26 +586,13 @@ export class CanvasPreview {
     }
     const cfg = deviceConfig || this.deviceConfig || {};
     const wpos = status.wpos || { x: 0, y: 0, z: 0 };
-    const xAxis = (cfg.pageXAxis || 'X').toLowerCase();
-    const yAxis = (cfg.pageYAxis || 'Y').toLowerCase();
-    const xSign = Number(cfg.pageXSign ?? 1);
-    const ySign = Number(cfg.pageYSign ?? -1);
-
-    let px = (wpos[xAxis] || 0) * xSign - Number(cfg.offsetX || 0);
-    let py = (wpos[yAxis] || 0) * ySign - Number(cfg.offsetY || 0);
-    if (cfg.originCorner === 'bottom-left') {
-      py += this.page.heightMm;
-    }
-    if (cfg.flip180) {
-      px = this.page.widthMm - px;
-      py = this.page.heightMm - py;
-    }
+    const mapped = mapMachineToPage(wpos.x, wpos.y, this.page.widthMm, this.page.heightMm, cfg);
     const penDown =
       cfg.penType === 'servo' || cfg.penType === 'electromagnet'
         ? status.spindle > 0 && status.spindle !== Number(cfg.penUp ?? 0)
         : wpos.z < -0.05;
 
-    this.machineHead = { x: px, y: py, penDown };
+    this.machineHead = { x: mapped.x, y: mapped.y, penDown };
     this.render();
   }
 
@@ -1096,8 +1085,14 @@ export class CanvasPreview {
 
   _drawOriginMarker(ctx, page, sx, sy) {
     const cfg = this.deviceConfig || {};
-    const oy = cfg.originCorner === 'bottom-left' ? sy + page.heightMm * this.scale : sy;
-    const ox = sx;
+    const rot = resolveEffectiveLandscapeRotation(page.widthMm, page.heightMm, cfg);
+    const originPos = mapMachineToPage(0, 0, page.widthMm, page.heightMm, {
+      ...cfg,
+      offsetX: 0,
+      offsetY: 0,
+    });
+    const ox = sx + originPos.x * this.scale;
+    const oy = sy + originPos.y * this.scale;
 
     ctx.save();
     ctx.strokeStyle = '#2563eb';
@@ -1115,7 +1110,8 @@ export class CanvasPreview {
     ctx.stroke();
 
     ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText('(0,0)', ox + 7, oy - 6);
+    const label = rot === 'cw90' ? '(0,0) ↻90°' : rot === 'ccw90' ? '(0,0) ↺90°' : '(0,0)';
+    ctx.fillText(label, ox + 7, oy - 6);
     ctx.restore();
   }
 

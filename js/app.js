@@ -8,6 +8,7 @@ import {
   generatePageGcode,
   generatePatrolGcode,
   parseGcodeToPreviewPage,
+  resolveEffectiveLandscapeRotation,
 } from './grbl/gcode.js';
 import { FontEngine } from './fonts/engine.js';
 import { FontLibrary } from './fonts/font-library.js';
@@ -911,6 +912,7 @@ function syncRightInspector() {
     $('box-autopaginate').checked = Boolean(box.autoPaginate);
     $('box-locked').checked = Boolean(box.locked);
     $('box-visible').checked = box.visible !== false;
+    if ($('box-allow-overflow')) $('box-allow-overflow').checked = Boolean(box.allowOverflow);
   }
 
   syncElementGeometryInputsOnly(box);
@@ -1507,6 +1509,11 @@ function syncAxisMappingUi() {
   d.directionPreset = detectDirectionPreset(d);
 
   $('direction-preset').value = d.directionPreset;
+  if ($('landscape-rotate-mode')) {
+    $('landscape-rotate-mode').value = ['cw90', 'ccw90', 'none'].includes(d.landscapeRotateMode)
+      ? d.landscapeRotateMode
+      : 'cw90';
+  }
   $('page-x-axis').value = xAxis;
   $('page-x-sign').value = String(xSign);
   $('page-y-axis').value = yAxis;
@@ -1514,7 +1521,16 @@ function syncAxisMappingUi() {
 
   const xSym = xSign > 0 ? '+' : '-';
   const ySym = ySign > 0 ? '+' : '-';
-  $('axis-mapping-summary').textContent = `纸面右(→) = 电机 ${xAxis}${xSym} · 纸面下(↓) = 电机 ${yAxis}${ySym}`;
+  const curPg = pages?.[activePageIndex];
+  const paperDim = curPg
+    ? { widthMm: curPg.widthMm, heightMm: curPg.heightMm }
+    : resolvePaperDimensions(state.layout);
+  const rot = resolveEffectiveLandscapeRotation(paperDim.widthMm, paperDim.heightMm, d);
+  const baseAxisStr = `纸面右(→) = 电机 ${xAxis}${xSym} · 纸面下(↓) = 电机 ${yAxis}${ySym}`;
+  $('axis-mapping-summary').textContent =
+    rot === 'none'
+      ? baseAxisStr
+      : `横版 ${paperDim.widthMm}×${paperDim.heightMm}mm → 写入自动${rot === 'cw90' ? '顺时针' : '逆时针'}旋转 90°（适配竖向纸床） · ${baseAxisStr}`;
 
   const physXSign = xAxis === 'X' ? xSign : ySign;
   const physYSign = xAxis === 'Y' ? xSign : ySign;
@@ -1600,12 +1616,14 @@ function applyBgDataUrl(dataUrl) {
   if (!dataUrl) {
     bgImageEl = null;
     syncActivePageBackground();
+  syncAxisMappingUi();
     return;
   }
   const img = new Image();
   img.onload = () => {
     bgImageEl = img;
     syncActivePageBackground();
+  syncAxisMappingUi();
   };
   img.src = dataUrl;
 }
@@ -1624,6 +1642,7 @@ function loadBackgroundFile(file) {
       curDocPage.bgAssetKey = key;
       await saveBackgroundImage(dataUrl, key);
       syncActivePageBackground();
+  syncAxisMappingUi();
     } else {
       applyBgDataUrl(dataUrl);
       await saveBackgroundImage(dataUrl);
@@ -1822,10 +1841,11 @@ function addNewDocPage({ copyCurrent = false, customElements = null } = {}) {
       id: `${el.kind || 'el'}_${stamp}_${i}`,
     }));
   } else {
+    const { widthMm, heightMm } = resolvePaperDimensions(state.layout);
     const box =
       state.layout.pageGuideStyle === 'composition'
-        ? createCompositionPageBox('')
-        : createFullPageTextBox('');
+        ? createCompositionPageBox('', { paperWidthMm: widthMm, paperHeightMm: heightMm })
+        : createFullPageTextBox('', { paperWidthMm: widthMm, paperHeightMm: heightMm });
     box.id = `page_${Date.now().toString(36).slice(-4)}`;
     newEls = [box];
   }
@@ -1899,6 +1919,7 @@ function showActivePage({ resetPlayback = false } = {}) {
   preview.selectedBoxId = selectedBoxId;
   preview.setPage(page, state.device, { resetPlayback });
   syncActivePageBackground();
+  syncAxisMappingUi();
 
   if (importedGcodePage?.importedLines) {
     currentGcodeResult = {
@@ -2109,8 +2130,28 @@ bindLayoutInput('paper-preset', 'paperPreset', String, () => {
 bindLayoutInput('paper-custom-w', 'customWidthMm', Number);
 bindLayoutInput('paper-custom-h', 'customHeightMm', Number);
 bindLayoutInput('paper-landscape', 'landscape', Boolean, () => {
+  if (state.layout.paperPreset === 'CUSTOM') {
+    const w = Number(state.layout.customWidthMm || 210);
+    const h = Number(state.layout.customHeightMm || 297);
+    if ((state.layout.landscape && w < h) || (!state.layout.landscape && w > h)) {
+      state.layout.customWidthMm = h;
+      state.layout.customHeightMm = w;
+      $('paper-custom-w').value = String(h);
+      $('paper-custom-h').value = String(w);
+    }
+  }
+  const { widthMm, heightMm } = resolvePaperDimensions(state.layout);
+  if (
+    state.elements?.length === 1 &&
+    (['el_fullpage', 'el_composition'].includes(state.elements[0]?.id) ||
+      String(state.elements[0]?.id || '').startsWith('page_'))
+  ) {
+    state.elements[0].widthMm = Math.max(40, widthMm - 36);
+    state.elements[0].heightMm = Math.max(40, heightMm - 48);
+  }
   commitSnapshot();
   preview._needsInitialFit = true;
+  syncAxisMappingUi();
 });
 bindLayoutInput('page-guide-style', 'pageGuideStyle', String, () => commitSnapshot());
 bindLayoutInput('toggle-frames', 'showFrames', Boolean, (val) => {
@@ -2250,6 +2291,7 @@ bindBoxInput('box-indent', 'firstLineIndent', Boolean);
 bindBoxInput('box-autopaginate', 'autoPaginate', Boolean);
 bindBoxInput('box-locked', 'locked', Boolean, () => updateFloatBarPosition());
 bindBoxInput('box-visible', 'visible', Boolean);
+bindBoxInput('box-allow-overflow', 'allowOverflow', Boolean);
 
 bindBoxInput('box-x', 'xMm', Number, () => updateFloatBarPosition());
 bindBoxInput('box-y', 'yMm', Number, () => updateFloatBarPosition());
@@ -2468,6 +2510,7 @@ $('bg-clear-btn').addEventListener('click', async () => {
     pageBgImageCache.delete(k);
     await clearBackgroundImage(k);
     syncActivePageBackground();
+  syncAxisMappingUi();
   } else {
     applyBgDataUrl(null);
     await clearBackgroundImage();
@@ -2483,6 +2526,7 @@ const bindBgInput = (id, key, parser = (v) => v, onAfter) => {
     state.background[key] = e.target.type === 'checkbox' ? e.target.checked : parser(e.target.value);
     onAfter?.(state.background[key]);
     syncActivePageBackground();
+  syncAxisMappingUi();
     saveAppState(state);
   });
 };
@@ -2495,6 +2539,141 @@ bindBgInput('bg-fit-mode', 'fitMode', String);
 bindBgInput('bg-scale', 'scale', Number);
 bindBgInput('bg-offset-x', 'offsetXMm', Number);
 bindBgInput('bg-offset-y', 'offsetYMm', Number);
+
+function escapeHtmlAttr(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function collectPrintableBackgroundPages({ allPages = true } = {}) {
+  const { widthMm, heightMm } = resolvePaperDimensions(state.layout);
+  const list = allPages
+    ? state.docPages || []
+    : [state.docPages?.[activeDocPageIndex]].filter(Boolean);
+  const printable = [];
+  for (let i = 0; i < list.length; i++) {
+    const pg = list[i];
+    const assetKey = pg?.bgAssetKey || null;
+    let dataUrl = null;
+    if (assetKey) {
+      const cached = pageBgImageCache.get(assetKey);
+      dataUrl = cached?.dataUrl || (await loadBackgroundImage(assetKey));
+    } else if (bgDataUrl) {
+      dataUrl = bgDataUrl;
+    }
+    if (dataUrl) {
+      printable.push({
+        pageNumber: allPages ? i + 1 : activeDocPageIndex + 1,
+        dataUrl,
+      });
+    }
+  }
+  return {
+    widthMm,
+    heightMm,
+    fitMode: state.background?.fitMode || 'stretch',
+    pages: printable,
+  };
+}
+
+function buildPrintBackgroundHtml(payload) {
+  const w = Number(payload?.widthMm || 210);
+  const h = Number(payload?.heightMm || 297);
+  const fit = payload?.fitMode === 'contain' ? 'contain' : 'fill';
+  const sheets = (payload?.pages || [])
+    .map(
+      (pg) =>
+        `<div class="print-sheet"><img src="${escapeHtmlAttr(pg.dataUrl)}" alt="Page ${pg.pageNumber}" /></div>`
+    )
+    .join('\n');
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>MakeDie Write 背景底图打印</title>
+<style>
+  @page { size: ${w}mm ${h}mm; margin: 0; }
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  .print-sheet {
+    width: ${w}mm;
+    height: ${h}mm;
+    overflow: hidden;
+    page-break-after: always;
+    break-after: page;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .print-sheet:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  .print-sheet img {
+    width: 100%;
+    height: 100%;
+    object-fit: ${fit};
+    display: block;
+  }
+</style>
+</head>
+<body>
+${sheets}
+</body>
+</html>`;
+}
+
+async function printBackgroundPages({ allPages = true } = {}) {
+  const payload = await collectPrintableBackgroundPages({ allPages });
+  if (payload.pages.length === 0) {
+    showToast('当前没有可打印的背景底图，请先导入 PDF 填表或上传底图', 'warning');
+    return { printed: false, pageCount: 0 };
+  }
+  const html = buildPrintBackgroundHtml(payload);
+  const iframe = document.createElement('iframe');
+  iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+  document.body.appendChild(iframe);
+
+  const cleanup = () => {
+    setTimeout(() => {
+      try {
+        iframe.remove();
+      } catch {
+        // ignore
+      }
+    }, 300);
+  };
+
+  await new Promise((resolve) => {
+    iframe.onload = () => resolve();
+    iframe.srcdoc = html;
+  });
+
+  const doc = iframe.contentDocument;
+  const imgs = Array.from(doc?.images || []);
+  await Promise.all(
+    imgs.map((img) =>
+      img.complete
+        ? Promise.resolve()
+        : new Promise((res) => {
+            img.onload = res;
+            img.onerror = res;
+          })
+    )
+  );
+
+  showToast('正在唤起打印机（请在打印设置中选择「缩放 100% / 实际大小」与「无边距」）', 'info');
+  try {
+    iframe.contentWindow?.addEventListener?.('afterprint', cleanup, { once: true });
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+  } finally {
+    setTimeout(cleanup, 60000);
+  }
+  return { printed: true, pageCount: payload.pages.length, widthMm: payload.widthMm, heightMm: payload.heightMm };
+}
+
+$('print-bg-current-btn')?.addEventListener('click', () => printBackgroundPages({ allPages: false }));
+$('print-bg-all-btn')?.addEventListener('click', () => printBackgroundPages({ allPages: true }));
 
 // ---- 页面大纲内一键套用 KV 字体 ----
 $('outline-apply-page-kv-btn')?.addEventListener('click', async () => {
@@ -2622,10 +2801,12 @@ async function runPdfParse() {
   try {
     const sensitivity = $('pdf-red-sensitivity')?.value || 'normal';
     const eraseRedFromBg = Boolean($('pdf-erase-red-bg')?.checked ?? true);
+    const allowOverflow = Boolean($('pdf-allow-overflow')?.checked ?? true);
     const defaultKvFontId = $('pdf-default-kv-select')?.value || 'auto';
     const parsed = await parsePdfFormDocument(activePdfImportSession.buffer, {
       sensitivity,
       eraseRedFromBg,
+      allowOverflow,
       defaultKvFontId,
       signerBindings: state.signerBindings || [],
       hasSignatureFn: (name) => fontEngine.hasSignature(name),
@@ -3170,6 +3351,14 @@ $('direction-preset').addEventListener('change', (e) => {
   syncAxisMappingUi();
   saveAppState(state);
   showActivePage();
+});
+
+$('landscape-rotate-mode')?.addEventListener('change', (e) => {
+  const val = e.target.value;
+  state.device.landscapeRotateMode = ['cw90', 'ccw90', 'none'].includes(val) ? val : 'cw90';
+  syncAxisMappingUi();
+  showActivePage();
+  saveAppState(state);
 });
 
 const commitAxisChange = () => {
@@ -4488,7 +4677,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && /^https?
 
 // ---- 面向 AI Agent 与自动化测试的结构化 API (window.MakeDieWrite & WebMCP) ----
 const MakeDieWriteApi = {
-  version: '20261214r15',
+  version: '20261215r16',
 
   getState() {
     const page = pages[activePageIndex];
@@ -4815,6 +5004,16 @@ const MakeDieWriteApi = {
     return { updatedCount: count, fontId };
   },
 
+  async getPrintBackgroundHtml({ allPages = true } = {}) {
+    const payload = await collectPrintableBackgroundPages({ allPages: Boolean(allPages) });
+    return {
+      pageCount: payload.pages.length,
+      widthMm: payload.widthMm,
+      heightMm: payload.heightMm,
+      html: buildPrintBackgroundHtml(payload),
+    };
+  },
+
   async importTemplate(tplObjOrJson) {
     const jsonStr = typeof tplObjOrJson === 'string' ? tplObjOrJson : JSON.stringify(tplObjOrJson);
     const parsed = parseReceiptTemplateJson(jsonStr);
@@ -4837,6 +5036,7 @@ const MakeDieWriteApi = {
       { name: 'deletePage', description: 'Delete a canvas page by index' },
       { name: 'selectPage', description: 'Switch active canvas page by index' },
       { name: 'applyPageKvFont', description: 'Apply a KV font rule (e.g. kv:张三) to boxes on current page or all pages' },
+      { name: 'getPrintBackgroundHtml', description: 'Build 1:1 mm printable HTML for red-erased background sheets' },
       { name: 'setLocale', description: 'Switch interface language (zh-CN | en | ja)' },
       { name: 'setTheme', description: 'Set theme mode (auto | light | dark)' },
       { name: 'listBoxes', description: 'List all layout elements on the sheet with geometry and text' },

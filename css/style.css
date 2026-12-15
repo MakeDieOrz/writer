@@ -2671,5 +2671,12 @@ dialog.modal::backdrop {
   color: #34d399;
 }
 
+.bg-print-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+
 
 

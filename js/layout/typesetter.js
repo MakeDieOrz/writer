@@ -408,9 +408,10 @@ function placeRecordedSignature(signature, el, binding, layoutConfig, rng) {
     rng
   );
 
-  const innerW = Math.max(6, el.widthMm * 0.92);
-  const innerH = Math.max(4, el.heightMm * 0.88);
-  const scaleH = Math.min(innerH, innerW / aspect);
+  const overFactor = el.allowOverflow ? 1.12 : 1.0;
+  const innerW = Math.max(6, el.widthMm * (el.allowOverflow ? 1.08 : 0.92));
+  const innerH = Math.max(4, el.heightMm * (el.allowOverflow ? 1.08 : 0.88));
+  const scaleH = Math.min(innerH, innerW / aspect) * (el.allowOverflow ? Math.max(0.85, overFactor) : 1);
   const targetW = scaleH * aspect;
   const targetH = scaleH;
 
@@ -900,7 +901,7 @@ function typesetSingleTemplate({
 
     const vLines = layoutParagraphsToVisualLines({
       text: el.text,
-      maxLineWidth: Math.max(4, el.widthMm),
+      maxLineWidth: Math.max(4, el.allowOverflow ? el.widthMm * 1.12 : el.widthMm),
       fontSize,
       charSpacing,
       indentEnabled: Boolean(el.firstLineIndent),
@@ -918,14 +919,15 @@ function typesetSingleTemplate({
     for (const vLine of vLines) {
       if (lineTopY > bottomLimit && vLines.length > 1) {
         if (!el.autoPaginate) {
-          break;
+          if (!el.allowOverflow) break;
+        } else {
+          pIdx++;
+          page = ensurePage(pIdx);
+          if (!page.textBoxes.some((b) => b.id === el.id)) {
+            page.textBoxes.push(enrichBox(el, binding));
+          }
+          lineTopY = el.yMm + offY + topPadding;
         }
-        pIdx++;
-        page = ensurePage(pIdx);
-        if (!page.textBoxes.some((b) => b.id === el.id)) {
-          page.textBoxes.push(enrichBox(el, binding));
-        }
-        lineTopY = el.yMm + offY + topPadding;
       }
 
       let cursorX = el.xMm + offX + (vLine.indentOffset || 0);

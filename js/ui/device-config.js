@@ -237,6 +237,7 @@ export const DEVICE_PRESETS = {
     jogStepMm: 10,
     jogFeed: 5000,
     directionPreset: 'vertical_down_neg',
+    landscapeRotateMode: 'cw90',
     pageXAxis: 'X',
     pageXSign: 1,
     pageYAxis: 'Y',
@@ -281,6 +282,7 @@ export const DEVICE_PRESETS = {
     jogStepMm: 10,
     jogFeed: 5000,
     directionPreset: 'vertical_down_neg',
+    landscapeRotateMode: 'cw90',
     pageXAxis: 'X',
     pageXSign: 1,
     pageYAxis: 'Y',
@@ -325,6 +327,7 @@ export const DEVICE_PRESETS = {
     jogStepMm: 10,
     jogFeed: 5000,
     directionPreset: 'vertical_down_neg',
+    landscapeRotateMode: 'cw90',
     pageXAxis: 'X',
     pageXSign: 1,
     pageYAxis: 'Y',
@@ -444,6 +447,7 @@ function normalizeElement(el) {
     lineGapJitterMm: el?.lineGapJitterMm !== undefined ? Number(el.lineGapJitterMm) : 3.0,
     randomSeed: el?.randomSeed !== undefined ? Number(el.randomSeed) : 0,
     autoPaginate: Boolean(el?.autoPaginate),
+    allowOverflow: Boolean(el?.allowOverflow),
     ...el,
     ...(rawKeys !== undefined ? { signerKeys: rawKeys } : {}),
   };
@@ -511,6 +515,11 @@ export function loadAppState() {
         Math.min(300, Number(sanitizedDevice.paperChangeTimeoutSec ?? 30) || 30)
       );
       sanitizedDevice.paperChangeWaitIdle = sanitizedDevice.paperChangeWaitIdle !== false;
+      sanitizedDevice.landscapeRotateMode = ['cw90', 'ccw90', 'none'].includes(
+        sanitizedDevice.landscapeRotateMode
+      )
+        ? sanitizedDevice.landscapeRotateMode
+        : 'cw90';
       sanitizedDevice.customErrors = Array.isArray(sanitizedDevice.customErrors)
         ? sanitizedDevice.customErrors.map(normalizeCustomErrorRule)
         : [];
@@ -643,6 +652,9 @@ export function parseDeviceConfigJson(jsonText) {
     ...DEVICE_PRESETS.grbl_esp32_stepper,
     ...dev,
   });
+  clean.landscapeRotateMode = ['cw90', 'ccw90', 'none'].includes(clean.landscapeRotateMode)
+    ? clean.landscapeRotateMode
+    : 'cw90';
   clean.customErrors = Array.isArray(clean.customErrors)
     ? clean.customErrors.map(normalizeCustomErrorRule)
     : [];

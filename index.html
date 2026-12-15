@@ -37,7 +37,7 @@
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='38' font-weight='700'%3EM%3C/text%3E%3C/svg%3E"
   />
-  <link rel="stylesheet" href="./css/style.css?v=20261214r15" />
+  <link rel="stylesheet" href="./css/style.css?v=20261215r16" />
 </head>
 <body data-mobile-view="canvas" data-left-drawer="closed">
   <a href="#canvas-stage" class="skip-link visually-hidden" data-i18n="a11y.skipToCanvas">跳到画布工作区</a>
@@ -496,6 +496,10 @@
                 <input id="box-visible" type="checkbox" checked />
                 <span data-i18n="prop.visible">书写</span>
               </label>
+              <label class="checkbox-inline" title="允许手写笔画稍微超出文本框/单元格边界且不截断尾行">
+                <input id="box-allow-overflow" type="checkbox" />
+                <span data-i18n="prop.allowOverflow">允许微出格</span>
+              </label>
             </div>
           </section>
 
@@ -566,6 +570,10 @@
                 </label>
                 <button id="bg-clear-btn" type="button" class="btn btn-xs btn-ghost" data-i18n="bg.clear">清除</button>
               </div>
+            </div>
+            <div class="inline-row wrap-row bg-print-row" style="margin-bottom:6px">
+              <button id="print-bg-current-btn" type="button" class="btn btn-xs btn-ghost" data-testid="print-bg-current-btn" data-i18n="bg.printCurrent" title="以 1:1 实际毫米尺寸直接调用打印机打印当前页去红底图">🖨️ 打印当前页底图</button>
+              <button id="print-bg-all-btn" type="button" class="btn btn-xs btn-primary" data-testid="print-bg-all-btn" data-i18n="bg.printAll" title="以 1:1 实际毫米尺寸直接调用打印机打印全部页去红底图">🖨️ 打印全部页底图</button>
             </div>
             <div class="form-row-checks">
               <label class="checkbox-inline">
@@ -748,6 +756,15 @@
               <option value="horizontal">横向（Y-向右，X-向下）</option>
               <option value="horizontal_pos">横向翻转（Y+向右，X+向下）</option>
               <option value="custom">自定义轴映射</option>
+            </select>
+          </label>
+
+          <label class="field" style="margin-top:6px">
+            <span data-i18n="axis.landscapeRotate">横版纸写入方向（适配竖向纸床 / 自动进纸）</span>
+            <select id="landscape-rotate-mode" data-testid="landscape-rotate-mode">
+              <option value="cw90">顺时针旋转 90°（推荐：与打印机横版打印方向一致）</option>
+              <option value="ccw90">逆时针旋转 90°（纸张反向 180° 时选用）</option>
+              <option value="none">不旋转（纸张横向放置 / 大幅面机床）</option>
             </select>
           </label>
 
@@ -1597,6 +1614,10 @@
             <span>底图自动抹除原红字（防止预览重影，底图永不生成 G-code）</span>
           </label>
           <label class="checkbox-inline">
+            <input id="pdf-allow-overflow" type="checkbox" checked />
+            <span>允许手写稍微超出单元格（不截断尾行，更自然）</span>
+          </label>
+          <label class="checkbox-inline">
             <input id="pdf-skip-empty-pages" type="checkbox" />
             <span>跳过未检测到红字的页面</span>
           </label>
@@ -1638,34 +1659,34 @@
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=20261214r15",
-      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261214r15",
-      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261214r15",
-      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261214r15",
-      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261214r15",
-      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261214r15",
-      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261214r15",
-      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261214r15",
-      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261214r15",
-      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261214r15",
-      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261214r15",
-      "./js/layout/pdf-form-import.js": "./js/layout/pdf-form-import.js?v=20261214r15",
-      "./js/layout/templates.js": "./js/layout/templates.js?v=20261214r15",
-      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261214r15",
-      "./js/transport/base.js": "./js/transport/base.js?v=20261214r15",
-      "./js/transport/bluetooth.js": "./js/transport/bluetooth.js?v=20261214r15",
-      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261214r15",
-      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261214r15",
-      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261214r15",
-      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261214r15",
-      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261214r15",
-      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261214r15",
-      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261214r15",
-      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261214r15",
-      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261214r15"
+      "./js/app.js": "./js/app.js?v=20261215r16",
+      "./js/fonts/custom-font.js": "./js/fonts/custom-font.js?v=20261215r16",
+      "./js/fonts/deform.js": "./js/fonts/deform.js?v=20261215r16",
+      "./js/fonts/engine.js": "./js/fonts/engine.js?v=20261215r16",
+      "./js/fonts/font-library.js": "./js/fonts/font-library.js?v=20261215r16",
+      "./js/fonts/gfont.js": "./js/fonts/gfont.js?v=20261215r16",
+      "./js/fonts/hanzi.js": "./js/fonts/hanzi.js?v=20261215r16",
+      "./js/fonts/hershey.js": "./js/fonts/hershey.js?v=20261215r16",
+      "./js/fonts/skeleton.js": "./js/fonts/skeleton.js?v=20261215r16",
+      "./js/grbl/controller.js": "./js/grbl/controller.js?v=20261215r16",
+      "./js/grbl/gcode.js": "./js/grbl/gcode.js?v=20261215r16",
+      "./js/layout/pdf-form-import.js": "./js/layout/pdf-form-import.js?v=20261215r16",
+      "./js/layout/templates.js": "./js/layout/templates.js?v=20261215r16",
+      "./js/layout/typesetter.js": "./js/layout/typesetter.js?v=20261215r16",
+      "./js/transport/base.js": "./js/transport/base.js?v=20261215r16",
+      "./js/transport/bluetooth.js": "./js/transport/bluetooth.js?v=20261215r16",
+      "./js/transport/simulator.js": "./js/transport/simulator.js?v=20261215r16",
+      "./js/transport/webserial.js": "./js/transport/webserial.js?v=20261215r16",
+      "./js/transport/wifi.js": "./js/transport/wifi.js?v=20261215r16",
+      "./js/ui/canvas-preview.js": "./js/ui/canvas-preview.js?v=20261215r16",
+      "./js/ui/device-config.js": "./js/ui/device-config.js?v=20261215r16",
+      "./js/ui/font-studio.js": "./js/ui/font-studio.js?v=20261215r16",
+      "./js/ui/glyph-recorder.js": "./js/ui/glyph-recorder.js?v=20261215r16",
+      "./js/ui/i18n.js": "./js/ui/i18n.js?v=20261215r16",
+      "./js/ui/settings-dialog.js": "./js/ui/settings-dialog.js?v=20261215r16"
     }
   }
   </script>
-  <script type="module" src="./js/app.js?v=20261214r15"></script>
+  <script type="module" src="./js/app.js?v=20261215r16"></script>
 </body>
 </html>

@@ -519,6 +519,7 @@ export function clusterRedGlyphRunsToBoxes(runs, options = {}) {
   const hasHorizontalDivider = typeof options.hasHorizontalDivider === 'function' ? options.hasHorizontalDivider : null;
   const hasVerticalDivider = typeof options.hasVerticalDivider === 'function' ? options.hasVerticalDivider : null;
   const defaultKvFontId = String(options.defaultKvFontId || 'auto');
+  const allowOverflow = options.allowOverflow !== false;
 
   const sorted = [...runs]
     .filter((r) => r && typeof r.text === 'string' && r.text.trim())
@@ -654,7 +655,8 @@ export function clusterRedGlyphRunsToBoxes(runs, options = {}) {
     }
 
     const xMm = round1(clamp(blk.minXMm, 0, Math.max(0, pageWidthMm - fontSizeMm)));
-    const rawW = blk.maxRightMm - blk.minXMm + Math.max(fontSizeMm * 0.8, 3);
+    const extraW = allowOverflow ? Math.max(fontSizeMm * 1.0, 3.8) : Math.max(fontSizeMm * 0.8, 3);
+    const rawW = blk.maxRightMm - blk.minXMm + extraW;
     const widthMm = round1(clamp(rawW, Math.max(fontSizeMm * 1.5, 6), Math.max(6, pageWidthMm - xMm)));
 
     const isSingleLine = blk.lines.length === 1;
@@ -680,6 +682,7 @@ export function clusterRedGlyphRunsToBoxes(runs, options = {}) {
       wrap: blk.lines.length >= 2,
       firstLineIndent: false,
       autoPaginate: false,
+      allowOverflow,
       fontId: kvAutoMatched ? 'auto' : defaultKvFontId || 'auto',
       visible: true,
       locked: false,
@@ -703,7 +706,8 @@ function makeDividerCheckers(imageData, pxPerMmX, pxPerMmY) {
     const b = data[off + 2];
     const lum = 0.299 * r + 0.587 * g + 0.114 * b;
     const redDom = r - Math.max(g, b);
-    return lum < 145 && redDom < 28;
+    // 兼顾 Excel 细灰边框 (lum ≈ 160..190) 与纯黑表格线，排除浅灰底纹 (lum > 220)
+    return lum < 195 && redDom < 28;
   };
 
   const hasHorizontalDivider = (lineA, lineB) => {
@@ -758,16 +762,17 @@ function isBgSampleRed(r, g, b) {
 /**
  * 抹除渲染后 PDF 底图中红色文字区域的像素，仅保留黑色印刷框线和单元格底色，防止预览重影。
  */
-export function eraseRedPixelsInRects(ctx, canvasW, canvasH, rectsPx) {
+export function eraseRedPixelsInRects(ctx, canvasW, canvasH, rectsPx, padPx = 2) {
   if (!ctx || !Array.isArray(rectsPx) || rectsPx.length === 0) return;
   const imgData = ctx.getImageData(0, 0, canvasW, canvasH);
   const { data } = imgData;
+  const pad = Math.max(2, Number(padPx || 2));
 
   for (const rect of rectsPx) {
-    const x0 = Math.max(0, Math.floor(rect.x0 - 2));
-    const y0 = Math.max(0, Math.floor(rect.y0 - 2));
-    const x1 = Math.min(canvasW - 1, Math.ceil(rect.x1 + 2));
-    const y1 = Math.min(canvasH - 1, Math.ceil(rect.y1 + 2));
+    const x0 = Math.max(0, Math.floor(rect.x0 - pad));
+    const y0 = Math.max(0, Math.floor(rect.y0 - pad));
+    const x1 = Math.min(canvasW - 1, Math.ceil(rect.x1 + pad));
+    const y1 = Math.min(canvasH - 1, Math.ceil(rect.y1 + pad));
 
     // 从区域外框采样最亮/最多的非红、非黑背景像素
     const bgRs = [];
@@ -829,10 +834,11 @@ export async function parsePdfFormDocument(arrayBuffer, options = {}) {
   const {
     sensitivity = 'normal',
     eraseRedFromBg = true,
+    allowOverflow = true,
     signerBindings = [],
     hasSignatureFn = null,
     defaultKvFontId = 'auto',
-    renderScale = 2.0,
+    renderScale = 3.0,
     onProgress = null,
   } = options;
 
@@ -853,7 +859,7 @@ export async function parsePdfFormDocument(arrayBuffer, options = {}) {
     const viewportMm = page.getViewport({ scale: 25.4 / 72 });
     const baseVp = page.getViewport({ scale: 1 });
     const maxEdge = Math.max(baseVp.width, baseVp.height);
-    const effScale = Math.min(renderScale, 2000 / Math.max(1, maxEdge));
+    const effScale = Math.min(renderScale, 3200 / Math.max(1, maxEdge));
     const renderVp = page.getViewport({ scale: Math.max(1, effScale) });
 
     const canvas = document.createElement('canvas');
@@ -891,6 +897,7 @@ export async function parsePdfFormDocument(arrayBuffer, options = {}) {
       hasHorizontalDivider,
       hasVerticalDivider,
       defaultKvFontId,
+      allowOverflow,
     });
 
     if (eraseRedFromBg && redRuns.length > 0) {
@@ -900,10 +907,12 @@ export async function parsePdfFormDocument(arrayBuffer, options = {}) {
         x1: run.rightMm * pxPerMmX,
         y1: (run.baselineYMm + run.fontSizeMm * 0.28) * pxPerMmY,
       }));
-      eraseRedPixelsInRects(ctx, canvas.width, canvas.height, rectsPx);
+      const padPx = Math.max(2, Math.round(effScale * 1.1));
+      eraseRedPixelsInRects(ctx, canvas.width, canvas.height, rectsPx, padPx);
     }
 
-    const bgDataUrl = canvas.toDataURL('image/jpeg', 0.88);
+    // 使用打印级无损 PNG 保证 Excel/Word 细黑表格线直接打印时不虚边
+    const bgDataUrl = canvas.toDataURL('image/png');
 
     const thumbCanvas = document.createElement('canvas');
     const thumbScale = Math.min(1, 220 / canvas.width);

@@ -107,19 +107,50 @@ export const DIRECTION_PRESETS = {
 };
 
 /**
- * 将页面坐标 (xMm, yMm，左上角为 (0,0)，X 向右、Y 向下) 映射到机器 XY 坐标。
+ * 判断当前页面是否需要按横版→竖向纸床自动旋转。
  */
-export function mapPageToMachine(xMm, yMm, pageWidth, pageHeight, config) {
+export function resolveEffectiveLandscapeRotation(pageWidth, pageHeight, config = {}) {
+  const w = Number(pageWidth || 0);
+  const h = Number(pageHeight || 0);
+  if (!(w > h && h > 0)) return 'none';
+  const mode = String(config?.landscapeRotateMode || 'cw90');
+  if (mode === 'none' || mode === 'ccw90' || mode === 'cw90') return mode;
+  return 'cw90';
+}
+
+/**
+ * 将页面坐标 (xMm, yMm，左上角为 (0,0)，X 向右、Y 向下) 映射到机器 XY 坐标。
+ * 若页面为横版 (pageWidth > pageHeight)，默认顺时针旋转 90° 以匹配竖向送纸机床的物理 XY 范围。
+ */
+export function mapPageToMachine(xMm, yMm, pageWidth, pageHeight, config = {}) {
+  const w = Number(pageWidth || 0);
+  const h = Number(pageHeight || 0);
+  const rot = resolveEffectiveLandscapeRotation(w, h, config);
+
+  let bedW = w;
+  let bedH = h;
   let px = xMm;
   let py = yMm;
 
+  if (rot === 'cw90') {
+    bedW = h;
+    bedH = w;
+    px = h - yMm;
+    py = xMm;
+  } else if (rot === 'ccw90') {
+    bedW = h;
+    bedH = w;
+    px = yMm;
+    py = w - xMm;
+  }
+
   if (config.flip180) {
-    px = pageWidth - px;
-    py = pageHeight - py;
+    px = bedW - px;
+    py = bedH - py;
   }
 
   if (config.originCorner === 'bottom-left') {
-    py = py - pageHeight;
+    py = py - bedH;
   }
 
   const offX = Number(config.offsetX || 0);
@@ -141,6 +172,42 @@ export function mapPageToMachine(xMm, yMm, pageWidth, pageHeight, config) {
   machine[yAxis] = py * ySign;
 
   return { x: machine.X, y: machine.Y };
+}
+
+/**
+ * mapPageToMachine 的精确逆变换：将机器 XY 坐标还原为画布页面坐标 (xMm, yMm)。
+ */
+export function mapMachineToPage(mx, my, pageWidth, pageHeight, config = {}) {
+  const w = Number(pageWidth || 0);
+  const h = Number(pageHeight || 0);
+  const rot = resolveEffectiveLandscapeRotation(w, h, config);
+  const bedW = rot === 'none' ? w : h;
+  const bedH = rot === 'none' ? h : w;
+
+  const xAxis = (config.pageXAxis || 'X').toUpperCase();
+  const yAxis = (config.pageYAxis || 'Y').toUpperCase();
+  const xSign = Number(config.pageXSign ?? 1);
+  const ySign = Number(config.pageYSign ?? -1);
+
+  const raw = { X: Number(mx || 0), Y: Number(my || 0) };
+  let bx = raw[xAxis] * xSign - Number(config.offsetX || 0);
+  let by = raw[yAxis] * ySign - Number(config.offsetY || 0);
+
+  if (config.originCorner === 'bottom-left') {
+    by += bedH;
+  }
+  if (config.flip180) {
+    bx = bedW - bx;
+    by = bedH - by;
+  }
+
+  if (rot === 'cw90') {
+    return { x: by, y: h - bx };
+  }
+  if (rot === 'ccw90') {
+    return { x: w - by, y: bx };
+  }
+  return { x: bx, y: by };
 }
 
 /**

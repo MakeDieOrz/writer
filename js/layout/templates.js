@@ -50,9 +50,11 @@ export function resolvePaperDimensions(layoutConfig) {
     const isNativeLandscape = preset.width > preset.height;
     if (layoutConfig.landscape && !isNativeLandscape) {
       [width, height] = [height, width];
-    } else if (!layoutConfig.landscape && !isNativeLandscape && width > height) {
+    } else if (!layoutConfig.landscape && isNativeLandscape) {
       [width, height] = [height, width];
-    } else if (layoutConfig.landscape && isNativeLandscape && width < height) {
+    } else if (!layoutConfig.landscape && width > height) {
+      [width, height] = [height, width];
+    } else if (layoutConfig.landscape && width < height) {
       [width, height] = [height, width];
     }
   }
